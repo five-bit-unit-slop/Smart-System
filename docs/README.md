@@ -56,9 +56,10 @@ De volgende onderdelen zijn gedeployed of lokaal werkend:
 - **TiDB Cloud:** `SELECT * FROM pg_tables` werkt. Database `postgres`, PostgreSQL-compatibiliteit 17.0.
 - **D1:** binding `smart_system_identity` is actief. De loginroute gebruikt `Users`, `UserSessions` en `GatewayCredentials`.
 - **Endpoints:**
-  - `GET /health` -> 200 met `{"status":"ok"}`. Geen databasecheck.
+  - `GET /health` -> 200 met een D1-connectiviteitscheck (`SELECT 1`).
   - `POST /api/sensor-data` -> 200 na een `allow_sensor_receiving`-check, een non-empty Bearer-check en `SELECT pg_tables`. Geen insert.
-  - `POST /auth/login` -> geimplementeerd met D1 en scrypt.
+  - `POST /auth/login/user` -> geimplementeerd met D1 en scrypt.
+  - `POST /auth/login/hub` -> geimplementeerd: gebruikerssessie controleren, gateway in D1 en TiDB aanmaken.
   - `POST /auth/register` -> stub.
   - `GET /auth` -> 404 met een verwijzing naar de login- en registratieroutes.
 - **TiDB-tabellen:** `gateways`, `devices`, `sensors`, `measurements`, `alerts` en de legacy tabel `users`.

@@ -20,9 +20,10 @@
 ## MITM API (Cloudflare Worker, repository `MITM-server`)
 
 - [x] Code MITM API online op Cloudflare Workers.
-- [x] Code `GET /health` retourneert HTTP 200 met `{"status":"ok"}`. Geen databasecheck.
+- [x] Code `GET /health` retourneert HTTP 200 met een D1-connectiviteitscheck (`SELECT 1`).
 - [x] Code `POST /api/sensor-data` retourneert HTTP 200 na een `allow_sensor_receiving`-check, een non-empty Bearer-check en `SELECT pg_tables`. Geen insert.
-- [x] Code `POST /auth/login` geimplementeerd met D1, scrypt en sessietoken.
+- [x] Code `POST /auth/login/user` geimplementeerd met D1, scrypt en sessietoken.
+- [x] Code `POST /auth/login/hub` geimplementeerd: gebruikerssessie controleren, gateway in D1 en TiDB aanmaken.
 - [x] Code `POST /auth/register` stub. Controleert alleen `allow_registration`.
 - [x] Code `GET /auth` retourneert 404 met een verwijzing naar de juiste routes.
 - [x] Code `pg`-driver geintegreerd en werkend via Hyperdrive.
@@ -34,7 +35,7 @@
 - [ ] Code Registratie van gebruikers.
 - [ ] Code Gateway-authenticatie via D1 `GatewayCredentials`.
 - [ ] Code Zod-validatie voor alle endpoints.
-- [ ] Code Rate limiting op `/api/sensor-data`, `/auth/login` en `/auth/register`.
+- [ ] Code Rate limiting op `/api/sensor-data`, `/auth/login/user`, `/auth/login/hub` en `/auth/register`.
 - [ ] Code Structured logging en monitoring.
 - [ ] Code Transacties voor measurement- en alert-inserts.
 - [ ] Code Scrypt-benchmark binnen de Workers CPU- en geheugenlimieten.

@@ -41,10 +41,11 @@ De Worker is de enige component met databasetoegang. Pico W, DMZ en Tkinter hebb
 
 | Endpoint | Methode | Status |
 |----------|---------|--------|
-| `/health` | GET | Retourneert 200 met `{"status":"ok"}`. Geen databasecheck. |
-| `/auth/login` | POST | Geimplementeerd. Leest D1, verifieert het wachtwoord en maakt een sessietoken. |
+| `/health` | GET | Retourneert HTTP 200 met een D1-connectiviteitscheck (`SELECT 1`). |
+| `/auth/login/user` | POST | Geimplementeerd. Leest D1, verifieert het wachtwoord en maakt een sessietoken. |
+| `/auth/login/hub` | POST | Geimplementeerd. Controleert een gebruikerssessie en maakt een gateway in D1 en TiDB. |
 | `/auth/register` | POST | Stub. Controleert alleen `allow_registration` en retourneert 200 of 423. |
-| `/auth` | GET | Retourneert 404 met een verwijzing naar `/auth/login` en `/auth/register`. |
+| `/auth` | GET | Retourneert 404 met een verwijzing naar `/auth/login/user`, `/auth/login/hub` en `/auth/register`. |
 | `/api/sensor-data` | POST | Controleert `allow_sensor_receiving` uit KV, vereist een non-empty Bearer-token en voert `SELECT * FROM pg_tables` uit. Geen insert. |
 | `/legacy/*` | - | Retourneert 404. Verouderde routes zijn verwijderd. |
 
@@ -85,7 +86,7 @@ Argon2id is op Cloudflare Workers mogelijk via WebAssembly, bijvoorbeeld met `ha
 
 - De Worker heeft als enige component databasetoegang.
 - Invoervalidatie met Zod of een equivalent is nog niet geimplementeerd. De loginroute heeft handmatige basisvalidatie.
-- Rate limiting op `/api/sensor-data`, `/auth/login` en `/auth/register` is nog niet geimplementeerd.
+- Rate limiting op `/api/sensor-data`, `/auth/login/user`, `/auth/login/hub` en `/auth/register` is nog niet geimplementeerd.
 - Structured logging en monitoring zijn nog niet geimplementeerd.
 - TLS is actief voor Cloudflare edge, Hyperdrive en TiDB. Pico W naar Worker gebruikt nog UDP zonder TLS.
 - Sessietokens worden gehasht opgeslagen. De verificatiestap in `@better-auth/utils` gebruikt stringvergelijking, geen `timingSafeEqual`. Dit is een openstaand beveiligingspunt.

@@ -76,11 +76,12 @@ De Worker is gedeployed. `/health` en `/api/sensor-data` zijn getest. De loginro
 
 **Cloudflare Worker (`MITM-server`, gedeployed):**
 
-- `GET /health` -> HTTP 200 met `{"status":"ok"}`. Geen databasecheck.
+- `GET /health` -> HTTP 200. Bevat een D1-connectiviteitscheck (`SELECT 1`).
 - `POST /api/sensor-data` -> HTTP 200. Controleert `allow_sensor_receiving` uit KV en een non-empty Bearer-token, en voert `SELECT * FROM pg_tables` uit via Hyperdrive. Geen insert.
-- `POST /auth/login` -> geimplementeerd. Leest D1, verifieert het wachtwoord met scrypt en maakt een sessietoken.
+- `POST /auth/login/user` -> geimplementeerd. Leest D1, verifieert het wachtwoord met scrypt en maakt een sessietoken.
+- `POST /auth/login/hub` -> geimplementeerd. Controleert een gebruikerssessie en maakt een gateway in D1 en TiDB.
 - `POST /auth/register` -> stub. Controleert alleen `allow_registration` en retourneert 200 of 423.
-- `GET /auth` -> 404 met een verwijzing naar `/auth/login` en `/auth/register`.
+- `GET /auth` -> 404 met een verwijzing naar `/auth/login/user`, `/auth/login/hub` en `/auth/register`.
 - `pg`-driver en Hyperdrive-binding werken.
 - D1-binding `smart_system_identity` is actief voor login en sessies.
 - TiDB-connectiviteit: database `postgres`, PostgreSQL-compatibiliteit 17.0.
@@ -172,9 +173,10 @@ Zie `docs/security/threat-model.md` en `docs/security/infrastructure-plan.md` vo
 
 - [x] Worker gedeployed op Cloudflare Workers.
 - [x] `pg`-driver en Hyperdrive-binding werken.
-- [x] `GET /health` -> 200, zonder databasecheck.
+- [x] `GET /health` -> 200, met D1-connectiviteitscheck.
 - [x] `POST /api/sensor-data` -> 200, maar alleen `SELECT pg_tables`.
-- [x] `POST /auth/login` -> geimplementeerd met D1 en scrypt.
+- [x] `POST /auth/login/user` -> geimplementeerd met D1 en scrypt.
+- [x] `POST /auth/login/hub` -> geimplementeerd: gebruikerssessie controleren, gateway in D1 en TiDB aanmaken.
 - [x] `POST /auth/register` -> stub.
 - [ ] Sensorinsertie in `measurements`.
 - [ ] Sessietoken- of JWT-validatie op beschermde endpoints.

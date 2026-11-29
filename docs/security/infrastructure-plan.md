@@ -94,7 +94,7 @@ De Raspberry Pi en MITM API moeten controleerbaar en herstelbaar zijn.
 
 Aandachtspunten:
 
-- Healthcheck-endpoint `/health`. Dit retourneert nu alleen `{"status":"ok"}` en controleert de database niet.
+- Healthcheck-endpoint `/health`. Dit retourneert HTTP 200 met een D1-connectiviteitscheck (`SELECT 1`). TiDB wordt niet gecontroleerd.
 - Monitoring van de beschikbaarheid van de Raspberry Pi.
 - Serverlogs voor fouten en activiteiten (structured JSON naar Cloudflare Logs).
 - Automatische herstart van lokale gatewayservices via `systemd`.

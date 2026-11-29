@@ -19,7 +19,7 @@ De Worker is de enige component met databasetoegang. Pico W, DMZ en Tkinter comm
 - [x] Cloudflare Hyperdrive-binding geconfigureerd voor productie.
 - [x] `localConnectionString` ingesteld voor lokale ontwikkeling.
 - [x] Worker-project opgezet met de `pg`-driver.
-- [x] Basisendpoints getest: `/health`, `/auth/login`, `/auth/register`, `/api/sensor-data`.
+- [x] Basisendpoints getest: `/health`, `/auth/login/user`, `/auth/login/hub`, `/auth/register`, `/api/sensor-data`.
 - [x] D1-database `smart-system-identity` aangemaakt en schema gedeployed.
 - [ ] Legacy `users`-tabel en `gateways.owner_user_id` uit TiDB verwijderen.
 
@@ -48,7 +48,7 @@ De Worker is de enige component met databasetoegang. Pico W, DMZ en Tkinter comm
 
 - [x] TLS 1.2+ voor Cloudflare edge, Hyperdrive en TiDB.
 - [ ] TLS voor Pico W naar Worker. De firmware gebruikt nu UDP zonder TLS.
-- [ ] Rate limiting op `/api/sensor-data`, `/auth/login` en `/auth/register`.
+- [ ] Rate limiting op `/api/sensor-data`, `/auth/login/user`, `/auth/login/hub` en `/auth/register`.
 - [ ] CORS-beleid voor de Tkinter-app.
 - [ ] Security headers (HSTS, CSP, enzovoort) via Cloudflare Workers.
 

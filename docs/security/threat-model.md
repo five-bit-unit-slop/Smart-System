@@ -89,7 +89,7 @@ De Worker is de enige component met databasetoegang. Pico W, DMZ en Tkinter hebb
 - Pico W authenticeert niet rechtstreeks bij de database. **Geimplementeerd.**
 - Deduplicatie via een unieke `request_id`. **Schema gedefinieerd, nog niet in de Worker geimplementeerd of getest.**
 - Rate limiting op publieke endpoints. **Nog niet geimplementeerd.**
-- Healthcheck die de databaseconnectiviteit controleert. **Nog niet geimplementeerd.** `/health` retourneert alleen `{"status":"ok"}`.
+- Healthcheck die de databaseconnectiviteit controleert. **Deels:** `/health` controleert D1 (`SELECT 1`), TiDB wordt niet gecontroleerd.
 - Back-up en herstel:
   - TiDB Cloud Starter maakt dagelijkse snapshots.
   - Point-in-time recovery is op de Starter-tier niet beschikbaar.
