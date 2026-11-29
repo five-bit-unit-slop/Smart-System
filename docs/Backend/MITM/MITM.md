@@ -41,7 +41,7 @@ De Worker is de enige component met databasetoegang. Pico W, DMZ en Tkinter hebb
 
 | Endpoint | Methode | Status |
 |----------|---------|--------|
-| `/health` | GET | Retourneert HTTP 200 met een D1-connectiviteitscheck (`SELECT 1`). |
+| `/health` | GET | Retourneert HTTP 200. D1-check (`SELECT 1`) wordt aangeroepen zonder await; body bevat een gestringificeerde Promise. TiDB wordt niet gecontroleerd. |
 | `/auth/login/user` | POST | Geimplementeerd. Leest D1, verifieert het wachtwoord en maakt een sessietoken. |
 | `/auth/login/hub` | POST | Geimplementeerd. Controleert een gebruikerssessie en maakt een gateway in D1 en TiDB. |
 | `/auth/register` | POST | Stub. Controleert alleen `allow_registration` en retourneert 200 of 423. |

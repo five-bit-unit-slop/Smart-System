@@ -76,7 +76,7 @@ De Worker is gedeployed. `/health` en `/api/sensor-data` zijn getest. De loginro
 
 **Cloudflare Worker (`MITM-server`, gedeployed):**
 
-- `GET /health` -> HTTP 200. Bevat een D1-connectiviteitscheck (`SELECT 1`).
+- `GET /health` -> HTTP 200. Roept een D1-check aan (`SELECT 1`), maar wacht niet op het resultaat; de body bevat een gestringificeerde Promise. TiDB wordt niet gecontroleerd.
 - `POST /api/sensor-data` -> HTTP 200. Controleert `allow_sensor_receiving` uit KV en een non-empty Bearer-token, en voert `SELECT * FROM pg_tables` uit via Hyperdrive. Geen insert.
 - `POST /auth/login/user` -> geimplementeerd. Leest D1, verifieert het wachtwoord met scrypt en maakt een sessietoken.
 - `POST /auth/login/hub` -> geimplementeerd. Controleert een gebruikerssessie en maakt een gateway in D1 en TiDB.
@@ -173,7 +173,7 @@ Zie `docs/security/threat-model.md` en `docs/security/infrastructure-plan.md` vo
 
 - [x] Worker gedeployed op Cloudflare Workers.
 - [x] `pg`-driver en Hyperdrive-binding werken.
-- [x] `GET /health` -> 200, met D1-connectiviteitscheck.
+- [x] `GET /health` -> 200. D1-check (`SELECT 1`) zonder await; body bevat een gestringificeerde Promise.
 - [x] `POST /api/sensor-data` -> 200, maar alleen `SELECT pg_tables`.
 - [x] `POST /auth/login/user` -> geimplementeerd met D1 en scrypt.
 - [x] `POST /auth/login/hub` -> geimplementeerd: gebruikerssessie controleren, gateway in D1 en TiDB aanmaken.

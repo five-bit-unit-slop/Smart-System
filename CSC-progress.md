@@ -20,7 +20,7 @@
 ## MITM API (Cloudflare Worker, repository `MITM-server`)
 
 - [x] Code MITM API online op Cloudflare Workers.
-- [x] Code `GET /health` retourneert HTTP 200 met een D1-connectiviteitscheck (`SELECT 1`).
+- [x] Code `GET /health` retourneert HTTP 200. D1-check (`SELECT 1`) wordt aangeroepen zonder await; body bevat een gestringificeerde Promise.
 - [x] Code `POST /api/sensor-data` retourneert HTTP 200 na een `allow_sensor_receiving`-check, een non-empty Bearer-check en `SELECT pg_tables`. Geen insert.
 - [x] Code `POST /auth/login/user` geimplementeerd met D1, scrypt en sessietoken.
 - [x] Code `POST /auth/login/hub` geimplementeerd: gebruikerssessie controleren, gateway in D1 en TiDB aanmaken.
