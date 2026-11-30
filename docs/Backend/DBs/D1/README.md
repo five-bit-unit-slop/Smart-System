@@ -3,9 +3,11 @@
 ## Database: `smart-system-identity`
 
 **Binding:** `smart_system_identity` (geconfigureerd in `wrangler.jsonc`)
-**Status:** actief. De loginroute gebruikt deze database.
+**Status:** actief. Registratie, login, sessievalidatie en gateway-authenticatie gebruiken deze database.
 
 D1 is de bron van waarheid voor gebruikers, sessies en gateway-credentials. TiDB bevat in het doelschema geen gebruikers meer.
+
+Gebruikerssessies zijn een uur geldig. Tokens hebben het formaat `5bus_u_<64 hex>` (gebruiker) of `5bus_h_<64 hex>` (gateway) en worden alleen als SHA-256-hash opgeslagen. De ruwe token verlaat de Worker eenmalig bij login of gateway-registratie.
 
 ### Tabellen
 
@@ -79,6 +81,8 @@ D1 en TiDB zijn aparte databases. Er is geen SQL foreign key tussen beide.
 - De Worker controleert de koppeling bij gateway-acties.
 - `GatewayCredentials.owner_user_id` bepaalt welke gebruiker de gateway bezit.
 - Gatewaytokens worden alleen als SHA-256-hash opgeslagen.
+- `GatewayCredentials.last_seen_at` wordt op dit moment niet bijgewerkt. De Worker werkt alleen `gateways.last_seen_at` in TiDB bij.
+- `/api/get-data` pakt de eerste actieve gateway van de gebruiker. Meerdere gateways per gebruiker worden nog niet ondersteund.
 
 ---
 

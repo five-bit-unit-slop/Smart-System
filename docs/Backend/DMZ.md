@@ -1,6 +1,8 @@
 # DMZ Raspberry Pi-gatewayontwerp
 
 > **Implementatie staat in een aparte repository:** `DMZ`. Dit document beschrijft het ontwerp en de huidige implementatiestatus.
+>
+> **Laatst gecontroleerd:** 2026-11-30, commit `11d92ff`.
 
 ## Rol
 
@@ -8,12 +10,16 @@ De Raspberry Pi is bedoeld als **lokale fallback-gateway** voor alarmverwerking 
 
 ## Huidige implementatie
 
-De Flask-applicatie in de repository `DMZ` heeft op dit moment twee routes:
+De Flask-applicatie in de repository `DMZ` heeft op dit moment twee routes en luistert op poort 5000:
 
 | Route | Methode | Status |
 |-------|---------|--------|
-| `/sensor` | POST | Ontvangt JSON, print de payload en retourneert 200. Geen opslag en geen forwarding. |
+| `/sensor` | POST | Ontvangt JSON, print de payload en retourneert 200. Ongeldige JSON geeft 400. Geen opslag en geen forwarding. |
 | `/health` | GET | Retourneert `{"status":"online"}`. |
+
+De repository heeft een minimale README en geen tests. De app start met `python main.py` en draait op `0.0.0.0:5000`.
+
+Let op: de Pico W-firmware stuurt UDP naar `192.168.137.1:8080`. Dat is de testserver uit `PICO/testing/simple_server.py`, niet de DMZ. De DMZ gebruikt HTTP op poort 5000 en heeft nog geen UDP-listener.
 
 Nog niet geimplementeerd:
 
@@ -28,13 +34,13 @@ Nog niet geimplementeerd:
 
 - **Pico W naar Worker (primaire route)**
   - Pico W verbindt via WiFi direct met de Cloudflare Worker (`/api/sensor-data`).
-  - Authenticatie met een device-scoped JWT.
+  - Authenticatie met een device-scoped credential.
 - **Pico W naar DMZ (fallback of lokaal)**
   - Optioneel lokaal netwerkprotocol (HTTP of MQTT) voor situaties zonder internet.
-  - DMZ buffert in SQLite en synchroniseert via de Worker met een Bearer-token.
+  - DMZ buffert in SQLite en synchroniseert via de Worker met een hubtoken.
 - **DMZ naar Worker**
   - Alleen voor gebufferde datasynchronisatie en healthchecks.
-  - Bearer-token voor gateway-authenticatie.
+  - Hubtoken (`5bus_h_`) voor gateway-authenticatie.
 - **Worker naar DMZ**
   - Commando's voor lokaal alarm activeren en deactiveren.
   - Configuratie-updates.

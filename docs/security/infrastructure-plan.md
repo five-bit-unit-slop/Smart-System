@@ -70,7 +70,7 @@ De communicatie tussen componenten moet veilig verlopen.
 **Doel:**
 
 - HTTPS/TLS 1.2+ voor communicatie via externe netwerken (Cloudflare edge, Hyperdrive, TiDB).
-- Authenticatie voor API-verzoeken: JWT voor Pico W, Bearer-token voor DMZ en sessietoken of JWT voor Tkinter.
+- Authenticatie voor API-verzoeken: opaque bearer-tokens met prefix `5bus_u_` (gebruiker) of `5bus_h_` (gateway). Er wordt geen JWT gebruikt.
 - Veilige opslag van API-sleutels en databasegegevens.
 - Secrets opslaan in Cloudflare Workers environment variables of het dashboard.
 - Secrets nooit opnemen in Git-repositories.
@@ -85,8 +85,10 @@ De communicatie tussen componenten moet veilig verlopen.
 - Pico W naar Worker gebruikt UDP zonder TLS.
 - DMZ naar Worker is nog niet geimplementeerd.
 - Tkinter heeft nog geen API-koppeling.
-- `/api/sensor-data` controleert alleen een non-empty Bearer-token.
-- Rate limiting en volledige invoervalidatie ontbreken.
+- `/api/sensor-data` valideert een hubtoken in D1 en slaat metingen of alerts op.
+- `/api/get-data` valideert een gebruikerstoken in D1 en leest metingen of alerts.
+- Rate limiting en volledige Zod-validatie ontbreken.
+- De Pico-repository bevat echte WiFi-gegevens; die moeten worden verwijderd en geroteerd.
 
 ### 1.4 Monitoring en automatisch herstel
 
@@ -94,7 +96,7 @@ De Raspberry Pi en MITM API moeten controleerbaar en herstelbaar zijn.
 
 Aandachtspunten:
 
-- Healthcheck-endpoint `/health`. Dit retourneert HTTP 200. De D1-check (`SELECT 1`) wordt aangeroepen zonder await; TiDB wordt niet gecontroleerd.
+- Healthcheck-endpoint `/health`. Dit controleert D1 en TiDB en retourneert HTTP 200 of 500.
 - Monitoring van de beschikbaarheid van de Raspberry Pi.
 - Serverlogs voor fouten en activiteiten (structured JSON naar Cloudflare Logs).
 - Automatische herstart van lokale gatewayservices via `systemd`.
@@ -149,7 +151,7 @@ Redenen voor D1:
 - Database `smart-system-identity`.
 - Binding `smart_system_identity` in `wrangler.jsonc`.
 - Tabellen: `Users`, `UserSessions` en `GatewayCredentials`.
-- De loginroute gebruikt D1 voor gebruikerslookup, wachtwoordverificatie en sessieopslag.
+- De D1-database wordt gebruikt voor registratie, login, sessievalidatie, gateway-credentials en gateway-authenticatie.
 - D1 is de bron van waarheid voor identiteit en gateway-eigendom.
 
 **Connection pooling: Cloudflare Hyperdrive**
@@ -182,8 +184,8 @@ Toegangsrechten moeten volgens het principe van minimale rechten worden ingerich
 | Onderdeel | Rechten |
 |---|---|
 | MITM API (Worker) | Lees- en schrijfrechten via Hyperdrive en D1 |
-| Raspberry Pi (DMZ) | Alleen toegang via de Worker-API met een Bearer-token |
-| Tkinter-applicatie | Alleen toegang via de Worker-API met een sessietoken of JWT |
+| Raspberry Pi (DMZ) | Alleen toegang via de Worker-API met een hubtoken (`5bus_h_`) |
+| Tkinter-applicatie | Alleen toegang via de Worker-API met een gebruikerstoken (`5bus_u_`) |
 | Normale gebruiker | Alleen toegestane applicatiefuncties |
 | Databasebeheerder | Beheer- en migratierechten via de TiDB-console en D1-console |
 | Testomgeving | Afzonderlijke testgegevens en toegangsgegevens |
@@ -365,11 +367,12 @@ De volgende onderdelen moeten nog definitief worden vastgesteld.
 ### 5.2 Datacommunicatie
 
 - Welk protocol gebruikt TI voor Pico W naar Worker?
-  - HTTPS/REST (JSON), de huidige keuze.
-  - MQTT over WebSocket als alternatief voor lagere overhead.
+  - HTTPS/REST (JSON) is de doelkeuze.
+  - UDP is de huidige implementatie naar een testserver.
+  - MQTT en BLE zijn onderzocht en staan als experiment in de repository.
 - Welke gegevens levert TI aan? (sensortype, waarde, eenheid, tijdstip, request_id)
 - Hoe vaak worden meetgegevens verstuurd? (event-driven plus periodieke heartbeat)
-- Hoe worden dubbele of ongeldige gegevens herkend? (`request_id` UUID v4 plus server-side validatie)
+- Hoe worden dubbele of ongeldige gegevens herkend? (`request_id` UUID v4 plus server-side validatie; deduplicatie op `(request_id, sensor_id)` is in de Worker geimplementeerd)
 
 ### 5.3 Backendtechnologie
 
@@ -401,7 +404,7 @@ Definitieve keuze:
 - Hosting van de MITM API.
 - JavaScript en TypeScript.
 - `pg`-driver en Hyperdrive-binding.
-- D1-binding voor login en sessies.
+- D1-binding voor registratie, login, sessies, gateway-credentials en gateway-authenticatie.
 - Verzorgt de communicatie tussen clients, TiDB Cloud en D1.
 
 **Lokale gateway:**

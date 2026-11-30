@@ -6,6 +6,8 @@ Deze repository bevat de documentatie voor de ontwikkeling van een slim beveilig
 
 Het systeem is ontworpen om ongewenste toegang te detecteren, een alarm te activeren en gebruikers te waarschuwen bij verdachte activiteiten. Hardware en software worden gecombineerd tot een beveiligingsoplossing.
 
+**Laatst gecontroleerd:** 2026-11-30.
+
 ## Projectstructuur
 
 ```text
@@ -17,6 +19,7 @@ DMZ/                       # Flask-gateway op Raspberry Pi
 PICO/                      # MicroPython-firmware voor Pico W
 TKinter-application/       # Desktopapplicatie
 Azure-DB-Bridge/           # Legacy, niet actief
+.github/                   # Organisatieprofiel en statistiekengenerator
 ```
 
 De implementatierepositories staan naast deze repository. Deze repository bevat alleen documentatie.
@@ -27,95 +30,115 @@ De implementatierepositories staan naast deze repository. Deze repository bevat 
 - **Toegangscontrole:** gebruikers identificeren via login in de Tkinter-applicatie.
 - **Alarmsysteem:** hoorbaar en zichtbaar alarm activeren bij ongeautoriseerde toegang (simulatie in het prototype).
 - **Bedieningsdashboard:** het beveiligingssysteem in- en uitschakelen via de Tkinter-applicatie.
-- **Gebeurtenissenlogboek:** gebeurtenissen en toegangspogingen opslaan in TiDB Cloud.
+- **Gebeurtenissenlogboek:** gebeurtenissen lokaal opslaan in de Tkinter-app en metingen en alerts opslaan in TiDB Cloud.
+- **Data-API:** metingen en alerts teruglezen via de Worker.
 
 ## Technische onderdelen
 
 | Onderdeel | Technologie | Status |
 |---|---|---|
-| **Sensoren (Pico W)** | Raspberry Pi Pico W, HC-SR501 PIR, HW-493 laser, LDR | Prototype: UDP naar lokaal IP |
-| **Lokale gateway (DMZ)** | Raspberry Pi, Flask | `/sensor` POST en `/health` GET. Geen buffering, geen forwarding. |
-| **MITM API** | Cloudflare Worker, Node.js HTTP-compat, `pg` | Gedeployed. Login geimplementeerd; registratie stub; geen sensorinsert. |
+| **Sensoren (Pico W)** | Raspberry Pi Pico W, HC-SR501 PIR, HW-493 laser, LDR, draaiknop | Prototype: UDP naar een lokaal test-IP. MQTT- en BLE-experimenten aanwezig. |
+| **Lokale gateway (DMZ)** | Raspberry Pi, Flask | `/sensor` POST en `/health` GET op poort 5000. Geen buffering, geen forwarding. |
+| **MITM API** | Cloudflare Worker, Node.js HTTP-compat, `pg` | Gedeployed. Registratie, login, gateway-registratie, sensorinsert en dataread geimplementeerd. |
 | **Database (sensordata)** | TiDB Cloud (PostgreSQL-compatibel, public preview) | 5 doeltabellen gedeployed, plus legacy `users`. |
 | **Database (identiteit)** | Cloudflare D1 (`smart-system-identity`) | Actief. Users, UserSessions en GatewayCredentials gedeployed. |
 | **Connection pooling** | Cloudflare Hyperdrive | Binding geconfigureerd en getest. |
-| **Desktopapplicatie** | Python, Tkinter, Azure-thema | Login met PBKDF2, dashboard en simulatie. Geen API-koppeling. |
+| **Desktopapplicatie** | Python, Tkinter, Azure-thema | Login met PBKDF2, dashboard, simulatie en logboek. Geen API-koppeling. Op dit moment een syntaxfout in `main.py`. |
+| **Organisatieprofiel** | GitHub Actions, Python | Genereert elke 6 uur statistieken voor het org-profiel. |
 
-**Doelarchitectuur:** Pico W -> HTTPS + JWT -> Cloudflare Worker -> Hyperdrive -> TiDB Cloud. D1 beheert identiteit, sessies en gateway-credentials.
+**Doelarchitectuur:** Pico W -> HTTPS + Bearer-token -> Cloudflare Worker -> Hyperdrive -> TiDB Cloud. D1 beheert identiteit, sessies en gateway-credentials.
 
-**Huidige realiteit:** Pico W -> UDP -> lokaal IP. Worker -> Hyperdrive -> TiDB werkt voor `SELECT pg_tables`. Worker -> D1 werkt voor login. Tkinter heeft geen API-koppeling. DMZ buffert en forwardt niet.
+**Huidige realiteit:** Pico W -> UDP -> lokaal test-IP. Worker -> Hyperdrive -> TiDB werkt voor insert en read. Worker -> D1 werkt voor registratie, login, sessies en gateway-authenticatie. Tkinter heeft geen API-koppeling. DMZ buffert en forwardt niet.
 
 ## Architectuur
 
 **Doelarchitectuur:**
 
 ```text
-Pico W (WiFi) -> HTTPS + JWT -> Cloudflare Worker -> Hyperdrive -> TiDB Cloud (sensordata)
-                                      |
-                                      +-> D1 (identiteit, sessies, gateway-credentials)
+Pico W (WiFi) -> HTTPS + Bearer-token -> Cloudflare Worker -> Hyperdrive -> TiDB Cloud (sensordata)
+                                              |
+                                              +-> D1 (identiteit, sessies, gateway-credentials)
 
-Tkinter-app -> HTTPS + sessietoken -> Cloudflare Worker
-DMZ (Raspberry Pi) -> HTTPS + Bearer token -> Cloudflare Worker
+Tkinter-app -> HTTPS + gebruikerstoken -> Cloudflare Worker
+DMZ (Raspberry Pi) -> HTTPS + hubtoken -> Cloudflare Worker
 ```
 
 **Huidige implementatie:**
 
 ```text
-Pico W -> UDP (lokaal LAN) -> 192.168.137.1:8080
-Cloudflare Worker -> Hyperdrive -> TiDB Cloud (SELECT pg_tables, geen insert)
-Cloudflare Worker -> D1 (login, sessies)
+Pico W -> UDP (lokaal LAN) -> 192.168.137.1:8080 (testserver)
+Cloudflare Worker -> Hyperdrive -> TiDB Cloud (insert en read)
+Cloudflare Worker -> D1 (registratie, login, sessies, gateway-credentials)
 Tkinter -> lokaal (geen API)
 DMZ Flask -> /sensor en /health (geen buffering, geen forwarding)
 ```
 
 De lokale Raspberry Pi is bedoeld als fallback-gateway voor alarm en buffering, maar die functionaliteit is nog niet geimplementeerd.
 
-## Geimplementeerde en bekende functionaliteit
+## Authenticatie
 
-De Worker is gedeployed. `/health` en `/api/sensor-data` zijn getest. De loginroute is geimplementeerd, maar nog niet end-to-end getest met een testaccount.
+De Worker gebruikt **opaque bearer-tokens**, geen JWT:
+
+- `5bus_u_<64 hex>` voor gebruikerssessies, een uur geldig.
+- `5bus_h_<64 hex>` voor gateways, langlevend.
+- Tokens hebben 256 bits entropie en worden alleen als SHA-256-hash opgeslagen.
+- Wachtwoorden worden met scrypt gehasht via `@better-auth/utils`.
+- De Pico W stuurt nog een token in de JSON-payload via UDP. De Worker leest dat veld niet.
+
+## Geimplementeerde en bekende functionaliteit
 
 **Cloudflare Worker (`MITM-server`, gedeployed):**
 
-- `GET /health` -> HTTP 200. Roept een D1-check aan (`SELECT 1`), maar wacht niet op het resultaat; de body bevat een gestringificeerde Promise. TiDB wordt niet gecontroleerd.
-- `POST /api/sensor-data` -> HTTP 200. Controleert `allow_sensor_receiving` uit KV en een non-empty Bearer-token, en voert `SELECT * FROM pg_tables` uit via Hyperdrive. Geen insert.
-- `POST /auth/login/user` -> geimplementeerd. Leest D1, verifieert het wachtwoord met scrypt en maakt een sessietoken.
-- `POST /auth/login/hub` -> geimplementeerd. Controleert een gebruikerssessie en maakt een gateway in D1 en TiDB.
-- `POST /auth/register` -> stub. Controleert alleen `allow_registration` en retourneert 200 of 423.
-- `GET /auth` -> 404 met een verwijzing naar `/auth/login/user`, `/auth/login/hub` en `/auth/register`.
+- `GET /health` -> controleert D1 (`SELECT 1`) en TiDB via Hyperdrive (`SELECT 1`). Retourneert 200 of 500.
+- `POST /auth/register` -> geimplementeerd. Feature flag, validatie, unieke gebruikersnaam en scrypt-hash in D1.
+- `POST /auth/login/user` -> geimplementeerd. D1-lookup, scrypt-verificatie en sessietoken van een uur.
+- `POST /auth/login/hub` -> geimplementeerd. Gebruikerssessie valideren en gateway in D1 en TiDB aanmaken met rollback.
+- `POST /api/sensor-data` -> geimplementeerd. Hubtoken valideren, metingen en alerts opslaan, duplicaten overslaan en `last_seen_at` bijwerken.
+- `POST /api/get-data` -> geimplementeerd. Gebruikerstoken valideren en metingen of alerts van de eigen gateway lezen.
+- `GET /auth` -> 404 met een verwijzing naar de auth-routes.
+- `/legacy/*` -> 404.
 - `pg`-driver en Hyperdrive-binding werken.
-- D1-binding `smart_system_identity` is actief voor login en sessies.
+- D1-binding `smart_system_identity` is actief.
 - TiDB-connectiviteit: database `postgres`, PostgreSQL-compatibiliteit 17.0.
 
 **DMZ Flask (`DMZ`, lokaal):**
 
-- `POST /sensor` -> ontvangt JSON, print de payload en retourneert 200.
+- `POST /sensor` -> ontvangt JSON, print de payload en retourneert 200. Ongeldige JSON geeft 400.
 - `GET /health` -> retourneert `{"status":"online"}`.
+- Draait op `0.0.0.0:5000`.
 
 **Pico W (`PICO`, MicroPython):**
 
 - WiFi-verbinding werkt.
 - ADC-lezingen voor LDR en draaiknop.
-- UDP-verzending naar `192.168.137.1:8080`.
-- Token staat in de JSON-payload. De Worker leest dit token niet.
+- UDP-verzending naar `192.168.137.1:8080` met een lokale testserver.
 - `request_id` gebruikt `utime.ticks_ms()`, geen UUID v4.
-- Geen HTTPS en geen JWT.
+- Geen HTTPS en geen door de Worker geaccepteerd token.
+- MQTT-experiment voor de HC-SR501 PIR-sensor, met TLS op poort 8883.
+- `aioble`-BLE-bibliotheek aanwezig; nog geen BLE-firmware-entrypoint.
+- WiFi-gegevens staan in Git; MQTT-instellingen zijn placeholders. De WiFi-gegevens moeten worden verwijderd en geroteerd.
 
 **Tkinter (`TKinter-application`):**
 
-- Login met PBKDF2-HMAC-SHA256 (600.000 iteraties, 16-byte salt).
-- Dashboard met systeem actief/inactief-toggle.
-- Simulatie: deur, achterdeur en achterraam openen wanneer het systeem actief is.
+- Login met PBKDF2-HMAC-SHA256 (600.000 iteraties, 16-byte salt) op basis van `data.json`.
+- Dashboard met systeem actief/inactief-toggle, datum en tijd.
+- Simulatie: deur, achterdeur, achterraam en garagedeur.
+- Alarmsimulatie.
+- Gebeurtenissenlogboek in `logboek.json`, met een venster om het logboek te bekijken.
+- Azure light-thema; het dark-thema wordt meegeleverd.
 - Geen API-koppeling naar de Worker.
+- Op commit `e6c6561` start de app niet door een `IndentationError` en een ontbrekende `datetime`-import. Zie `docs/Frontend/Tkinter.md`.
 
 **Nog niet geimplementeerd:**
 
-- Sensorinsertie in `measurements`.
-- JWT- of sessietokenvalidatie op beschermde endpoints.
-- Registratie van gebruikers.
-- Gateway-authenticatie via D1 `GatewayCredentials`.
+- Device- en sensor-onboarding in TiDB.
+- Device-scoped credentials voor de Pico W.
+- HTTPS van Pico W naar de Worker.
 - DMZ: SQLite-buffering, forwarding naar de Worker en `/alarm`.
-- Pico W: HTTPS naar de Worker, JWT en UUID v4 `request_id`.
 - Tkinter: echte API-calls.
+- Transacties voor measurement- en alert-inserts.
+- Rate limiting, Zod-validatie en structured logging.
+- Token refresh, intrekking en rotatie.
 - Verwijderen van de legacy `users`-tabel en `gateways.owner_user_id` uit TiDB.
 
 ## Datamodellen
@@ -126,11 +149,13 @@ Zie `docs/Backend/DBs/Redesign/SQLdb.md` voor het volledige doelschema.
 
 | Tabel | Doel | Status |
 |-------|------|--------|
-| `gateways` | Raspberry Pi-gateways | **Gedeployed** |
-| `devices` | Pico W-sensorknopen | **Gedeployed** |
-| `sensors` | Sensoren per device | **Gedeployed** |
-| `measurements` | Historische meetwaarden, `request_id` uniek | **Gedeployed** |
-| `alerts` | Beveiligingsgebeurtenissen | **Gedeployed** |
+| `gateways` | Raspberry Pi-gateways | **Gedeployed en gebruikt** |
+| `devices` | Pico W-sensorknopen | **Gedeployed, nog geen onboarding** |
+| `sensors` | Sensoren per device | **Gedeployed, nog geen onboarding** |
+| `measurements` | Historische meetwaarden, `request_id` | **Gedeployed en gebruikt** |
+| `alerts` | Beveiligingsgebeurtenissen | **Gedeployed en gebruikt** |
+
+De Worker dedupliceert metingen op `(request_id, sensor_id)`. Het gedocumenteerde schema heeft nog `UNIQUE` op alleen `request_id`; dat botst met een request dat meerdere sensoren bevat. Dit moet nog worden aangepast.
 
 De huidige TiDB-database bevat daarnaast nog een legacy `users`-tabel en `gateways.owner_user_id`. Die horen niet in het doelschema en worden verwijderd zodra de migratie is uitgevoerd.
 
@@ -154,15 +179,17 @@ De oude schema's in `docs/Backend/DBs/TiDB/` en `docs/Backend/DBs/Azure/` zijn v
 |--------|------|--------|
 | Architectuur | Zero Trust | Deels: Worker heeft als enige databasetoegang. |
 | Transport | TLS overal | Worker naar TiDB via Hyperdrive: ja. Pico W naar Worker: nee, UDP. DMZ: lokaal zonder TLS. |
-| Auth Pico W naar Worker | Device-scoped JWT | Token in JSON-payload via UDP; Worker leest dit niet. |
-| Auth DMZ naar Worker | Bearer-token | Nog niet geimplementeerd. |
-| Auth Tkinter naar Worker | Login en sessietoken | Login geimplementeerd met D1 en scrypt. Geen JWT en geen beschermde endpoints. |
+| Auth Pico W naar Worker | Device-scoped credential | Token in JSON-payload via UDP; Worker leest dit niet. |
+| Auth DMZ naar Worker | Hubtoken | Worker kan hubtokens valideren; DMZ forwardt nog niet. |
+| Auth Tkinter naar Worker | Login en gebruikerstoken | Login, sessies en dataread geimplementeerd. Tkinter gebruikt de API nog niet. |
 | Worker naar TiDB | Hyperdrive-binding | Geimplementeerd. |
-| Worker naar D1 | D1-binding | Geimplementeerd voor login en sessies. |
-| Geheimen in Git | Nooit | Hyperdrive-binding en `localConnectionString` lokaal. |
-| Wachtwoorden | Sterke, langzame hash | Tkinter: PBKDF2. Worker: scrypt via `@better-auth/utils`. Argon2id via WASM is mogelijk, maar niet in gebruik. Benchmark nog open. |
-| Invoervalidatie | Zod-schema's op alle endpoints | Alleen handmatige basisvalidatie in de loginroute. |
-| Duplicaatbescherming | Unieke `request_id` | Schema gedefinieerd. Worker voert nog geen insert uit. |
+| Worker naar D1 | D1-binding | Geimplementeerd voor registratie, login, sessies en gateway-authenticatie. |
+| Geheimen in Git | Nooit | Hyperdrive-binding en `localConnectionString` lokaal. **Pico-repository bevat echte WiFi-gegevens.** |
+| Wachtwoorden | Sterke, langzame hash | Tkinter: PBKDF2. Worker: scrypt via `@better-auth/utils`. Benchmark nog open. |
+| Tokens | Hashed opslaan, kunnen intrekken | SHA-256-hashes in D1 en TiDB. Geen refresh of rotatie. |
+| Invoervalidatie | Zod-schema's op alle endpoints | Handmatige validatie in auth- en dataroutes. |
+| Duplicaatbescherming | Unieke `request_id` | Worker dedupliceert op `(request_id, sensor_id)`; schema-constraint nog niet aangepast. |
+| Rate limiting | Op alle publieke endpoints | Nog niet geimplementeerd. |
 | DB-credentials | Alleen Worker via Hyperdrive en D1 | Geimplementeerd. |
 
 Zie `docs/security/threat-model.md` en `docs/security/infrastructure-plan.md` voor details.
@@ -173,18 +200,20 @@ Zie `docs/security/threat-model.md` en `docs/security/infrastructure-plan.md` vo
 
 - [x] Worker gedeployed op Cloudflare Workers.
 - [x] `pg`-driver en Hyperdrive-binding werken.
-- [x] `GET /health` -> 200. D1-check (`SELECT 1`) zonder await; body bevat een gestringificeerde Promise.
-- [x] `POST /api/sensor-data` -> 200, maar alleen `SELECT pg_tables`.
-- [x] `POST /auth/login/user` -> geimplementeerd met D1 en scrypt.
-- [x] `POST /auth/login/hub` -> geimplementeerd: gebruikerssessie controleren, gateway in D1 en TiDB aanmaken.
-- [x] `POST /auth/register` -> stub.
-- [ ] Sensorinsertie in `measurements`.
-- [ ] Sessietoken- of JWT-validatie op beschermde endpoints.
-- [ ] Registratie.
-- [ ] Gateway-authenticatie via D1.
+- [x] `GET /health` controleert D1 en TiDB en retourneert 200 of 500.
+- [x] `POST /auth/register` met feature flag, validatie en D1.
+- [x] `POST /auth/login/user` met D1 en scrypt.
+- [x] `POST /auth/login/hub` met gebruikerssessie, D1 en TiDB.
+- [x] `POST /api/sensor-data` met hubtoken, insert en deduplicatie.
+- [x] `POST /api/get-data` met gebruikerstoken en read.
+- [x] `/legacy/*` retourneert 404.
+- [ ] Device- en sensor-onboarding.
+- [ ] Transacties voor measurement- en alert-inserts.
 - [ ] Rate limiting.
 - [ ] Zod-validatie.
 - [ ] Structured logging.
+- [ ] Token refresh, intrekking en rotatie.
+- [ ] Legacy `users` en `gateways.owner_user_id` uit TiDB verwijderen.
 
 **`DMZ` (Flask op Raspberry Pi, lokaal):**
 
@@ -201,18 +230,23 @@ Zie `docs/security/threat-model.md` en `docs/security/infrastructure-plan.md` vo
 - [x] WiFi-verbinding.
 - [x] ADC-lezingen voor LDR en draaiknop.
 - [x] UDP-verzending naar een hardcoded IP en poort.
-- [x] Token in de JSON-payload.
+- [x] MQTT-drivers en PIR-experiment.
+- [x] `aioble`-BLE-bibliotheek en host-side BLE-scan.
 - [ ] HTTPS naar het Worker-endpoint.
-- [ ] JWT-authenticatie.
+- [ ] Device-token dat de Worker accepteert.
 - [ ] UUID v4 `request_id`.
 - [ ] Offline queue en retry-logica.
+- [ ] BLE-firmware.
+- [ ] WiFi-geheimen uit Git verwijderen en roteren; MQTT-configuratie via een voorbeeldbestand.
 
 **`TKinter-application` (desktop):**
 
 - [x] PBKDF2-HMAC-SHA256-login (600.000 iteraties, 16-byte salt).
-- [x] Azure light-thema.
-- [x] Dashboard met actief/inactief-toggle.
-- [x] Simulatie van deur, achterdeur en achterraam.
+- [x] Azure light-thema, dark-thema meegeleverd.
+- [x] Dashboard met actief/inactief-toggle, datum en tijd.
+- [x] Simulatie van deur, achterdeur, achterraam, garagedeur en alarm.
+- [x] Gebeurtenissenlogboek en logboekvenster.
+- [ ] Syntax- en importfouten oplossen.
 - [ ] API-koppeling naar de Worker.
 - [ ] Alertweergave.
 - [ ] Multi-userondersteuning.
@@ -223,17 +257,21 @@ Zie `docs/security/threat-model.md` en `docs/security/infrastructure-plan.md` vo
 - [x] TiDB-doelschema gedefinieerd: `gateways`, `devices`, `sensors`, `measurements`, `alerts`.
 - [x] TiDB-schema gedeployed. De database bevat nog een legacy `users`-tabel.
 - [x] D1-identiteitsschema gedefinieerd en gedeployed.
+- [ ] `UNIQUE`-constraint op `measurements` afstemmen op deduplicatie per sensor.
 - [ ] Legacy `users` en `gateways.owner_user_id` uit TiDB verwijderen.
 
 ## Openstaande punten
 
-- Pico W naar Worker: HTTPS en JWT implementeren. Nu UDP met een token in de payload.
-- DMZ naar Pico W: lokaal protocol kiezen (HTTP, MQTT of WebSocket).
-- Device-onboarding en provisioning: QR-code, uniek secret of certificaat.
+- Pico W naar Worker: HTTPS en device-credentials implementeren. Nu UDP met een token in de payload.
+- Device- en sensor-onboarding bouwen.
+- DMZ naar Pico W: lokaal protocol kiezen (HTTP, MQTT of BLE).
 - Netwerkuitval: DMZ SQLite-buffering en Pico W offline queue.
 - Toegangscontrolehardware (RFID, keypad of pincode) op de DMZ.
 - Alarmhardware (buzzer, LED) op de DMZ.
 - Monitoring en alerting voor uptime, healthchecks en Hyperdrive-pool.
+- Rate limiting, Zod-validatie en structured logging.
+- Token refresh, intrekking en rotatie.
+- Geheimen uit de Pico-repository verwijderen en roteren.
 - Legacy-identiteit uit TiDB verwijderen.
 - Scrypt benchmarken binnen de Workers CPU- en geheugenlimieten.
 - Beslissen of Argon2id via WASM nodig is op basis van de benchmark.
@@ -251,9 +289,11 @@ Zie `docs/security/threat-model.md` en `docs/security/infrastructure-plan.md` vo
 | `docs/Backend/MITM/MITM.md` | MITM-serverontwerp en huidige status |
 | `docs/Backend/MITM/MITM-roadmap.md` | Beveiligingsroadmap |
 | `docs/Backend/DMZ.md` | Raspberry Pi-gatewayontwerp |
+| `docs/Frontend/Tkinter.md` | Desktopapplicatie, thema's en bekende problemen |
 | `docs/security/threat-model.md` | Dreigingsmodel |
 | `docs/security/infrastructure-plan.md` | Hosting, back-ups, beschikbaarheid en herstel |
 | `docs/TI/modules.md` | Hardwaremodules |
+| `docs/TI/pico-firmware.md` | Pico W-firmware en protocollen |
 | `docs/TI/webtest.md` | JSON-protocolvoorbeelden uit de eerste LAN-test |
 | `docs/Brand guidelines/` | Logo's en kleurenpalet |
 | `docs/bim/Stakeholderanalyse_Smart_System.docx` | Stakeholderanalyse |
@@ -262,8 +302,9 @@ Zie `docs/security/threat-model.md` en `docs/security/infrastructure-plan.md` vo
 
 | Subproject | Repository | Beschrijving |
 |---|---|---|
-| Tkinter-desktopapp | `TKinter-application` | Python en Tkinter, Azure-thema, login, dashboard en simulatie |
+| Tkinter-desktopapp | `TKinter-application` | Python en Tkinter, Azure-thema, login, dashboard, simulatie en logboek |
 | DMZ-gateway | `DMZ` | Flask op Raspberry Pi, `/sensor` en `/health` |
-| MITM Worker | `MITM-server` | Cloudflare Worker, Node.js HTTP-compat, `pg` en Hyperdrive |
-| Pico W-firmware | `PICO` | MicroPython, WiFi, UDP en sensordrivers |
+| MITM Worker | `MITM-server` | Cloudflare Worker, Node.js HTTP-compat, `pg`, Hyperdrive, D1 en KV |
+| Pico W-firmware | `PICO` | MicroPython, WiFi, UDP, MQTT-experiment en BLE-bibliotheek |
 | Azure-DB-Bridge | `Azure-DB-Bridge` | Legacy, niet actief |
+| Organisatieprofiel | `.github` | Profiel-README en automatisch gegenereerde statistieken |

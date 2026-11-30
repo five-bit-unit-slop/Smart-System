@@ -175,7 +175,8 @@ CREATE INDEX idx_measurements_received ON measurements(received_at DESC);
 - `unit` wordt per meting opgeslagen om te kunnen valideren tegen de sensordefinitie.
 - `measured_at` en `received_at` maken detectie van klokdrift mogelijk.
 - Partitioner op tijd is aanbevolen voor grotere volumes.
-- De Worker voert nog geen insert uit. De unieke constraint is nog niet in de praktijk getest.
+- De Worker insert metingen inmiddels. Deduplicatie gebeurt in de Worker op `(request_id, sensor_id)`.
+- **Aandachtspunt:** `UNIQUE` op alleen `request_id` botst met een request dat meerdere sensoren bevat. De Worker insert per sensor met dezelfde `request_id`. Overweeg `UNIQUE(request_id, sensor_id)` in plaats van `UNIQUE(request_id)`.
 
 ---
 

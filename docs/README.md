@@ -23,11 +23,14 @@ docs/
 |   |   |-- MITM.md         # MITM-serverontwerp en huidige status
 |   |   `-- MITM-roadmap.md # Beveiligingsroadmap
 |   `-- DMZ.md              # Raspberry Pi-fallbackgateway
+|-- Frontend/
+|   `-- Tkinter.md          # Desktopapplicatie, thema's en bekende problemen
 |-- security/
 |   |-- threat-model.md     # Dreigingsmodel
 |   `-- infrastructure-plan.md # Hosting, back-ups, beschikbaarheid en herstel
 |-- TI/
 |   |-- modules.md          # Hardwaremodules
+|   |-- pico-firmware.md    # Pico W-firmware en protocollen (UDP, MQTT, BLE)
 |   `-- webtest.md          # JSON-protocolvoorbeelden uit de eerste LAN-test
 |-- Brand guidelines/       # Logo's en kleurenpalet
 `-- bim/                    # Stakeholderanalyse
@@ -40,37 +43,46 @@ docs/
 - **Connection pooling:** Cloudflare Hyperdrive.
 - **Backend:** Cloudflare Worker (Node.js HTTP-compat) met de `pg`-driver.
 - **Dataflow:** Pico W -> Worker -> Hyperdrive -> TiDB voor sensordata. Tkinter -> Worker -> D1 voor login en sessies.
+- **Authenticatie:** opaque bearer-tokens, geen JWT. Prefix `5bus_u_` voor gebruikers, `5bus_h_` voor gateways. Alleen SHA-256-hashes worden opgeslagen.
 - **Kosten:** gratis tiers voor Cloudflare Workers, Hyperdrive, TiDB Cloud Serverless en D1.
 - **Schema:** doelschema in `docs/Backend/DBs/Redesign/`. Oude TiDB- en Azure-schemas zijn verouderd.
 - **Cross-database-relaties:** D1 en TiDB zijn aparte databases. Gateway-UUID's worden door de Worker gevalideerd. Er is geen SQL foreign key tussen beide databases.
 
 ## Geverifieerde implementatiestatus
 
-De stand is op 2026-11-28 gecontroleerd met de Cloudflare- en TiDB-omgeving. De loginroute is geimplementeerd, maar nog niet end-to-end getest met een testaccount.
+De stand is op **2026-11-30** gecontroleerd tegen de repositories. De Worker-status hieronder komt uit de code en eerdere deploymentcontroles; er is niet opnieuw rechtstreeks tegen de Cloudflare- of TiDB-omgeving getest.
 
 De volgende onderdelen zijn gedeployed of lokaal werkend:
 
 - **Cloudflare Worker** (`MITM-server`): gedeployed met de Node.js HTTP-compatibiliteitslaag (`httpServerHandler`).
+- **Worker-endpoints:**
+  - `GET /health` -> controleert D1 en TiDB en retourneert 200 of 500.
+  - `POST /auth/register` -> geimplementeerd: feature flag, validatie, unieke gebruikersnaam en scrypt-hash in D1.
+  - `POST /auth/login/user` -> geimplementeerd: D1-lookup, scrypt-verificatie en sessietoken van een uur.
+  - `POST /auth/login/hub` -> geimplementeerd: gebruikerssessie valideren, gateway in D1 en TiDB aanmaken met rollback.
+  - `POST /api/sensor-data` -> geimplementeerd: hubtoken valideren, metingen en alerts opslaan, dedupliceren op `(request_id, sensor_id)` en `last_seen_at` bijwerken.
+  - `POST /api/get-data` -> geimplementeerd: gebruikerstoken valideren en metingen of alerts van de eigen gateway lezen.
+  - `GET /auth` -> 404 met een verwijzing naar de auth-routes.
+  - `/legacy/*` -> 404.
 - **`pg`-driver:** geintegreerd en voert queries uit via Hyperdrive.
 - **Hyperdrive-binding:** geconfigureerd in productie. Lokaal wordt `localConnectionString` gebruikt.
-- **TiDB Cloud:** `SELECT * FROM pg_tables` werkt. Database `postgres`, PostgreSQL-compatibiliteit 17.0.
-- **D1:** binding `smart_system_identity` is actief. De loginroute gebruikt `Users`, `UserSessions` en `GatewayCredentials`.
-- **Endpoints:**
-  - `GET /health` -> 200. D1-check (`SELECT 1`) wordt aangeroepen zonder await; body bevat een gestringificeerde Promise. TiDB wordt niet gecontroleerd.
-  - `POST /api/sensor-data` -> 200 na een `allow_sensor_receiving`-check, een non-empty Bearer-check en `SELECT pg_tables`. Geen insert.
-  - `POST /auth/login/user` -> geimplementeerd met D1 en scrypt.
-  - `POST /auth/login/hub` -> geimplementeerd: gebruikerssessie controleren, gateway in D1 en TiDB aanmaken.
-  - `POST /auth/register` -> stub.
-  - `GET /auth` -> 404 met een verwijzing naar de login- en registratieroutes.
-- **TiDB-tabellen:** `gateways`, `devices`, `sensors`, `measurements`, `alerts` en de legacy tabel `users`.
-- **D1-tabellen:** `Users`, `UserSessions`, `GatewayCredentials`.
+- **TiDB Cloud:** database `postgres`, PostgreSQL-compatibiliteit 17.0. Tabellen `gateways`, `devices`, `sensors`, `measurements`, `alerts` en de legacy tabel `users`.
+- **D1:** binding `smart_system_identity` is actief. Tabellen `Users`, `UserSessions` en `GatewayCredentials`.
+- **Pico W:** WiFi, LDR, draaiknop en UDP naar `192.168.137.1:8080`. Daarnaast MQTT- en BLE-experimenten.
+- **DMZ:** Flask met `POST /sensor` en `GET /health` op poort 5000.
+- **Tkinter:** lokale login met PBKDF2, dashboard, simulateknoppen en gebeurtenissenlogboek. De applicatie gebruikt de Worker-API nog niet.
 
-**Nog niet geverifieerd of niet geimplementeerd:**
+**Nog niet geimplementeerd of niet geverifieerd:**
 
-- Sensorinsertie in `measurements`.
-- Volledige Pico W -> Worker -> TiDB-pipeline.
-- JWT- of sessietokenvalidatie op beschermde endpoints.
-- Registratie van gebruikers.
-- Gateway-authenticatie via D1.
+- Device- en sensor-onboarding in TiDB.
+- Device-scoped credentials voor de Pico W.
+- HTTPS van Pico W naar de Worker.
+- DMZ-buffering en forwarding naar de Worker.
+- Tkinter-koppeling met de Worker-API.
+- Transacties voor measurement- en alert-inserts.
+- Rate limiting, Zod-validatie en structured logging.
+- Token refresh, intrekking en rotatie.
 - Verwijderen van de legacy `users`-tabel en `gateways.owner_user_id` uit TiDB.
 - Scrypt-benchmark binnen de Workers CPU- en geheugenlimieten.
+
+Zie de README van de repository en `CSC-progress.md` voor het volledige overzicht.
