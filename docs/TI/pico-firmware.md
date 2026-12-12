@@ -72,10 +72,10 @@ Aanbevolen aanpak:
 
 ## Openstaande punten
 
-- HTTPS-client naar de Worker en afhandeling van een hub- of device-token.
+- Lokaal protocol naar de DMZ; de DMZ verstuurt via HTTPS met het hubtoken.
 - `request_id` als UUID v4.
 - Offline queue en retry-logica.
-- Device-provisioning en onboarding.
+- Device- en sensorregistratie: laat de DMZ devices en sensors aanmaken via `POST /api/provision-device`; de firmware moet de juiste `device.id` en sensornamen gebruiken.
 - Eén gekozen lokaal protocol: UDP, MQTT of BLE. Nu staan alle drie naast elkaar.
 - BLE-firmware met een eigen service en characteristic.
 - MQTT-berichten omzetten naar het Worker-payloadformaat.

@@ -1,171 +1,242 @@
-# MITM-serverontwerp
+# MITM-server
 
-> **Implementatie staat in een aparte repository:** `MITM-server`. Dit document beschrijft het ontwerp en de huidige implementatiestatus.
->
-> **Laatst gecontroleerd:** 2026-11-30, commit `07d4b94`.
+**Implementatie:** `MITM-server` (Cloudflare Worker).
+**Status:** 2026-12-12, gecontroleerd tegen de huidige `main`.
 
-## Gegevensstroom
+De MITM-server is de API tussen de DMZ-hub, de Tkinter-app en de databases. De Worker is de enige component met databasetoegang.
 
-**Doelarchitectuur:**
-
-```text
-Pico W (WiFi) -> HTTPS + Bearer-token -> Cloudflare Worker -> Hyperdrive -> TiDB Cloud (sensordata)
-                                              |
-                                              +-> D1 (identiteit, sessies, gateway-credentials)
-
-Tkinter-app -> HTTPS + gebruikerstoken -> Cloudflare Worker
-DMZ (Raspberry Pi) -> HTTPS + hubtoken -> Cloudflare Worker
-```
-
-**Huidige implementatie:**
+## Architectuur
 
 ```text
-Pico W -> UDP (lokaal LAN) -> 192.168.137.1:8080 (testserver)
-Cloudflare Worker -> Hyperdrive -> TiDB Cloud (insert measurements/alerts, read endpoints)
-Cloudflare Worker -> D1 (registratie, login, sessies, gateway-credentials)
-Tkinter -> lokaal (geen API-koppeling)
-DMZ Flask -> /sensor en /health (geen buffering, geen forwarding)
+Pico W (device) --lokaal--> DMZ / Raspberry Pi (hub) --HTTPS + hubtoken--> Cloudflare Worker
+                                                                              |-- Hyperdrive --> TiDB Cloud
+                                                                              `-- D1 ---------> identiteit en tokens
+Tkinter --HTTPS + gebruikerstoken--> Cloudflare Worker
 ```
 
-De Worker is de enige component met databasetoegang. Pico W, DMZ en Tkinter hebben geen databasecredentials.
+- **D1** (`smart_system_identity`): gebruikers, sessies, hubcredentials en activatiecodes.
+- **TiDB** (via Hyperdrive): gateways, devices, sensors, measurements en alerts.
+- **KV** (`SETTINGS`): feature flags.
 
-## Technisch ontwerp
+De Pico W verstuurt in de huidige firmware nog UDP naar een lokale testserver. De DMZ heeft een SQLite-queue en forwarding naar de Worker, maar ontvangt nog geen data van de Pico W.
 
-- Cloudflare Worker met Node.js HTTP-compatibiliteit (`httpServerHandler`).
-- JavaScript en TypeScript gemengd.
-- Database driver: `pg` (node-postgres) voor TiDB via Hyperdrive.
-- Connection pooling: Cloudflare Hyperdrive, binding `HYPERDRIVE`.
-- Database: TiDB Cloud (PostgreSQL-compatibel, public preview). Connectiviteit is geverifieerd.
-- Identiteitsdatabase: Cloudflare D1 `smart-system-identity`, binding `smart_system_identity`.
-- KV: binding `SETTINGS` met feature flags `allow_login`, `allow_registration`, `allow_sensor_receiving` en `allow_sensor_reading`. Alleen de waarde `true` schakelt een functie in.
-- Statische bestanden: map `public/` wordt als Worker-asset geserveerd.
-- Observability staat aan in `wrangler.jsonc`, maar de code gebruikt nog `console.log`/`console.error` in plaats van structured logging.
+## Begrippen
+
+| Begrip | Betekenis | Tabel |
+|---|---|---|
+| Hub / gateway | DMZ Raspberry Pi met hubtoken | `gateways` |
+| Device | Pico W achter een hub; `device.id` is de naam | `devices` |
+| Sensor | Meetpunt op een device, bijvoorbeeld `light` | `sensors` |
+
+Een hub heeft devices, een device heeft sensors. Sensornamen zijn uniek per device. Devicenamen zijn niet uniek per hub.
 
 ## Endpoints
 
-| Endpoint | Methode | Status |
-|----------|---------|--------|
-| `/health` | GET | Controleert D1 (`SELECT 1`) en TiDB via Hyperdrive (`SELECT 1`). Retourneert `{"status":"ok","hyperdrive":200}` of HTTP 500. |
-| `/auth/register` | POST | Geimplementeerd. Maakt een gebruiker in D1 na de `allow_registration`-check. |
-| `/auth/login/user` | POST | Geimplementeerd. Verifieert het wachtwoord en maakt een sessietoken in D1. |
-| `/auth/login/hub` | POST | Geimplementeerd. Valideert een gebruikerssessie en maakt een gateway in D1 en TiDB. |
-| `/auth` | ANY | Retourneert 404 met een verwijzing naar de drie auth-routes. |
-| `/api/sensor-data` | POST | Geimplementeerd. Valideert een hubtoken en slaat metingen of alerts op in TiDB. |
-| `/api/get-data` | POST | Geimplementeerd. Leest metingen of alerts voor de gateway van de ingelogde gebruiker. |
-| `/legacy/*` | ANY | Retourneert 404. Verouderde routes zijn verwijderd. |
-| overig | ANY | Retourneert 404. |
+| Endpoint | Methode | Auth | Doel |
+|---|---|---|---|
+| `/health` | GET | geen | Controleert D1 en TiDB |
+| `/auth/register` | POST | activatiecode | Maakt een gebruiker |
+| `/auth/login/user` | POST | geen | Geeft een gebruikerstoken |
+| `/auth/login/hub` | POST | gebruikerstoken | Maakt een hub en geeft een hubtoken |
+| `/auth` | ANY | geen | Geeft 404 met de auth-routes |
+| `/api/provision-device` | POST | hubtoken | Maakt een device met sensors |
+| `/api/update-device` | POST | hubtoken | Wijzigt een device en maakt of wijzigt sensors |
+| `/api/sensor-data` | POST | hubtoken | Slaat metingen en alerts op |
+| `/api/get-data` | POST | gebruikerstoken | Leest metingen en alerts |
+| `/legacy/*` | ANY | geen | Geeft 404 |
+
+Een verkeerde methode geeft 405. De meeste foutresponses bevatten een `auth`- of `error`-veld.
+
+`/health` retourneert `{"status":"ok","hyperdrive":200}` als D1 en TiDB bereikbaar zijn. Is een van beide niet bereikbaar, dan is `hyperdrive` gelijk aan `500`.
+
+## Onboarding
+
+Vier stappen, in deze volgorde.
+
+### 1. Gebruiker registreren
+
+`POST /auth/register`
+
+```json
+{
+    "username": "user",
+    "password": "password",
+    "activation_code": "XXXX-XXXX-XXXX"
+}
+```
+
+De activatiecode moet ongebruikt en actief zijn. Registratie maakt de gebruiker en verbruikt de code in één D1-batch. Antwoord: `user_id`.
+
+### 2. Inloggen
+
+`POST /auth/login/user`
+
+```json
+{
+    "username": "user",
+    "password": "password"
+}
+```
+
+Antwoord: `token` (`5bus_u_...`) en `expires_at`. Het token is een uur geldig.
+
+### 3. Hub registreren
+
+`POST /auth/login/hub` met `Authorization: Bearer 5bus_u_...`
+
+Geen body. De server maakt een `gateway_id` en een hubtoken (`5bus_h_...`) in D1 en TiDB.
+
+- Maximaal 3 actieve hubs per gebruiker.
+- Het hubtoken wordt één keer teruggegeven.
+- Elke aanroep maakt een nieuwe hub. Er is nog geen endpoint om hubs te bekijken, in te trekken of te roteren.
+- Als de TiDB-insert mislukt, verwijdert de Worker de D1-rij weer.
+
+### 4. Device en sensors registreren
+
+`POST /api/provision-device` met `Authorization: Bearer 5bus_h_...`
+
+```json
+{
+    "device": { "id": "pico-001" },
+    "sensors": {
+        "1": { "sensor": "light", "type": "ldr", "unit": "raw" },
+        "2": { "sensor": "draaiknop", "type": "potentiometer", "unit": "raw" }
+    }
+}
+```
+
+Antwoord: `device_id` en de sensor-id's per sensornaam. Device en sensors worden in één transactie aangemaakt. Een leeg `sensors`-object is toegestaan.
+
+Devicenamen zijn niet uniek per hub. Een tweede aanroep met dezelfde `device.id` maakt een tweede device. Sensornamen zijn wel uniek per device. Houd devicenamen in de praktijk toch uniek: `update-device` selecteert op naam en pakt bij dubbele namen de eerste match.
+
+## Device en sensors wijzigen
+
+`POST /api/update-device` met hetzelfde hubtoken.
+
+```json
+{
+    "device": { "id": "pico-001", "name": "pico-voordeur", "is_active": true },
+    "sensors": {
+        "1": { "sensor": "draaiknop", "type": "potentiometer", "unit": "raw", "is_active": false }
+    }
+}
+```
+
+- `device.id` is de huidige naam en selecteert het device.
+- `device.name` en `device.is_active` zijn optioneel.
+- `sensors` is optioneel. Sensors worden bijgewerkt op `(device_id, name)`.
+- `is_active: false` schakelt een sensor uit zonder hem te verwijderen.
+- Een onbekend device geeft 404.
+
+Sensors kunnen niet worden hernoemd. Maak een nieuwe sensor aan en schakel de oude uit.
+
+## Sensordata
+
+### Ontvangen
+
+`POST /api/sensor-data` met een hubtoken.
+
+```json
+{
+    "version": "1.0",
+    "request_id": "6f1c2a9e-3b7d-4c1a-9e2f-8a4d5b6c7e8f",
+    "timestamp": "2026-12-02T12:00:00Z",
+    "device": { "id": "pico-001" },
+    "action": "sensor.measurement",
+    "payloads": {
+        "1": { "sensor": "light", "value": 1820, "unit": "raw" }
+    }
+}
+```
+
+Voor `sensor.alert` bevat de payload `alert_type`, `severity` (`info`, `warning`, `critical`), een optionele `description` en een optionele `sensor`.
+
+Validatie:
+
+- `payloads`: object met 1-100 entries.
+- `request_id`: 1-64 tekens. De databasekolom is `UUID`; gebruik een UUID v4, anders faalt de insert.
+- `device.id`: 1-128, `sensor`: 1-64, `unit`: 1-16, `alert_type`: 1-64, `description`: maximaal 2000.
+- `value`: eindig JSON-getal, geen string.
+- `timestamp`: ISO-8601.
+
+De server controleert de hub, het device en de sensor, en of de eenheid klopt. Metingen worden op `(request_id, sensor_id)` gededupliceerd; alerts niet. Alles wordt in één transactie opgeslagen. De Worker werkt `last_seen_at` van de hub en het device bij.
+
+Statuscodes: `200` opgeslagen, `400` ongeldige body, `403` hub inactief, `404` device of sensor onbekend, `413` body te groot, `422` eenheid of severity ongeldig, `423` feature flag uit, `500` databasefout.
+
+### Lezen
+
+`POST /api/get-data` met een gebruikerstoken.
+
+```json
+{
+    "version": "1.0",
+    "action": "sensor.measurement",
+    "gateway_id": "<uuid>",
+    "device": { "id": "pico-001" },
+    "limit": 50
+}
+```
+
+De server controleert dat de hub bij de gebruiker hoort, zoekt het device en geeft de nieuwste metingen of alerts terug. `limit` is 1-100, standaard 50. Metingen worden op `measured_at` gesorteerd, alerts op `created_at`.
 
 ## Authenticatie
 
-De Worker gebruikt **opaque bearer-tokens**, geen JWT. Deze keuze vervangt het eerdere JWT-plan: tokens hebben 256 bits entropie, worden eenmalig aan de client teruggegeven en alleen als SHA-256-hash opgeslagen.
+- Gebruikerstoken: `5bus_u_` + 64 hex, een uur geldig, opgeslagen als SHA-256-hash in D1 `UserSessions`.
+- Hubtoken: `5bus_h_` + 64 hex, opgeslagen als SHA-256-hash in D1 `GatewayCredentials` en TiDB `gateways.hash`.
+- Ruwe tokens worden alleen bij uitgifte teruggegeven.
+- Hubtokens hebben in de huidige code geen automatische vervaltijd. De kolom `expires_at` bestaat, maar wordt bij uitgifte niet gevuld en bij validatie niet gecontroleerd.
+- Er is geen limiet op het aantal gebruikerssessies. Een nieuwe login maakt een nieuwe sessie.
+- Er is nog geen tokenrefresh, geen intrekking van gebruikerssessies en geen hubbeheer via de API.
+- Wachtwoorden worden met scrypt gehasht via `@better-auth/utils/password`.
+- Login gebruikt een dummy-hash en één generieke foutmelding tegen timing- en enumeratie-aanvallen.
 
-| Client | Token | Prefix | Opslag |
-|--------|-------|--------|--------|
-| Tkinter-gebruiker | Sessietoken, 1 uur geldig | `5bus_u_` | `UserSessions.token_hash` in D1 |
-| DMZ-gateway | Langlevend hubtoken | `5bus_h_` | `GatewayCredentials.token_hash` in D1 en `gateways.hash` in TiDB |
-| Pico W | Nog geen werkend token | - | - |
+## Feature flags
 
-- Een token bestaat uit de prefix plus 64 hex-tekens (32 random bytes).
-- `loginValidation` controleert het token in D1, inclusief `is_revoked`, `is_active` en `expires_at`.
-- Verlopen gebruikerssessies worden bij de eerstvolgende controle op `is_revoked = 1` gezet.
-- Er is nog geen endpoint voor token refresh of expliciete intrekking.
-- De Pico W stuurt nog een token in de JSON-payload via UDP. De Worker leest dat veld niet; `/api/sensor-data` vereist de `Authorization`-header.
+| Flag | Doel |
+|---|---|
+| `allow_login` | Inloggen en hubregistratie |
+| `allow_registration` | Registratie |
+| `allow_sensor_receiving` | Sensordata ontvangen |
+| `allow_sensor_reading` | Sensordata lezen |
 
-### Registratie
+Alleen de waarde `true` schakelt een flag in. Staat een flag uit, dan retourneert de route `423`. Device-provisioning en updates zijn niet achter een flag geplaatst.
 
-1. Lees `allow_registration` uit KV. Alleen `true` staat registratie toe; anders HTTP 423.
-2. Valideer dat `username` en `password` strings zijn, niet leeg en maximaal 255 tekens.
-3. Weiger een bestaande gebruikersnaam met HTTP 409.
-4. Hash het wachtwoord met scrypt en sla de gebruiker op in D1.
-5. Retourneer het nieuwe `user_id`.
+## Rate limiting en limieten
 
-### Login gebruiker
+- `GLOBAL_LIMIT`: 60 requests per 60 seconden per IP, op alle routes.
+- De limiet is per Cloudflare-locatie en approximate, geen harde globale quota.
+- Request bodies: maximaal 64 KB.
+- SQL is geparameteriseerd.
 
-1. Lees `allow_login` uit KV.
-2. Valideer de JSON-body.
-3. Zoek de gebruiker op in `Users`. Onbekende of inactieve accounts krijgen dezelfde melding: `Credentials invalid.`
-4. Verifieer het wachtwoord met scrypt.
-5. Maak een token `5bus_u_<64 hex>`, hash het met SHA-256 en sla de hash op in `UserSessions` met een vervaltijd van een uur.
-6. Retourneer het ruwe token eenmalig.
+## Database
 
-### Login hub (gateway)
+**D1 (`smart-system-identity`)**: `Users`, `UserSessions`, `GatewayCredentials`, `ActivationCodes`.
 
-1. Lees `allow_login` uit KV.
-2. Vereist `Authorization: Bearer 5bus_u_<64 hex>` en valideert de gebruikerssessie in D1.
-3. Genereert een `gateway_id` (UUID) en een hubtoken `5bus_h_<64 hex>`.
-4. Slaat de tokenhash op in D1 `GatewayCredentials`.
-5. Maakt een rij in TiDB `gateways` met dezelfde UUID en tokenhash.
-6. Verwijdert de D1-credentials weer als de TiDB-insert mislukt.
-7. Retourneert `gateway_id` en het ruwe hubtoken.
+**TiDB (via Hyperdrive)**: `gateways`, `devices`, `sensors`, `measurements`, `alerts`.
 
-### Wachtwoordopslag
+D1 en TiDB hebben geen gedeelde transactie. Bij hubregistratie wordt de D1-rij verwijderd als de TiDB-insert mislukt.
 
-De Worker gebruikt `@better-auth/utils/password`. Op Workers gebruikt die bibliotheek `node:crypto.scrypt` met `N=16384`, `r=16`, `p=1` en `dkLen=64`. Het opslagformaat is `<salt-hex>:<key-hex>`.
+## Status
 
-Argon2id is op Cloudflare Workers mogelijk via WebAssembly, bijvoorbeeld met `hash-wasm`. De huidige code gebruikt desondanks scrypt, omdat het native beschikbaar is en geen WASM-laag nodig heeft. De CPU- en geheugenkosten moeten nog worden gemeten binnen de Workers-limieten.
+**Geimplementeerd**
 
-## Sensor-data verwerken
+- Registratie met activatiecode, login en sessies.
+- Hubregistratie met maximaal 3 actieve hubs per gebruiker.
+- Device- en sensor-onboarding via de API.
+- Sensordata ontvangen en lezen, met validatie, transacties en deduplicatie van metingen.
+- Feature flags, 64 KB bodylimiet en globale rate limiting.
+- Tokens en wachtwoorden gehasht.
 
-`POST /api/sensor-data` doorloopt deze stappen:
+**Nog niet geimplementeerd**
 
-1. Lees `allow_sensor_receiving` uit KV.
-2. Vereist `Authorization: Bearer 5bus_h_<64 hex>` en valideert het hubtoken in D1.
-3. Parse de JSON-body en controleer het enveloppe: `version` moet `1.0` zijn, `action` moet `sensor.measurement` of `sensor.alert` zijn, en `request_id`, `timestamp`, `device.id` en een niet-lege `payloads` zijn verplicht.
-4. Controleert dat de gateway actief is in TiDB.
-5. Zoekt het device op naam binnen de gateway. Onbekende devices geven HTTP 404.
-6. Werkt `last_seen_at` bij voor de gateway en het device in TiDB.
-7. Bij `sensor.measurement`: zoekt elke sensor op naam binnen het device, controleert de eenheid en slaat de meting op. Duplicaten worden overgeslagen op basis van `(request_id, sensor_id)`.
-8. Bij `sensor.alert`: valideert `alert_type` en `severity` (`info`, `warning`, `critical`), zoekt optioneel de sensor en slaat de alert op.
-9. Retourneert het aantal ontvangen metingen of alerts en het aantal overgeslagen duplicaten.
-
-`POST /api/get-data` doorloopt deze stappen:
-
-1. Lees `allow_sensor_reading` uit KV.
-2. Vereist `Authorization: Bearer 5bus_u_<64 hex>` en valideert de gebruikerssessie.
-3. Zoekt de eerste actieve gateway van de gebruiker in D1 `GatewayCredentials`.
-4. Controleert de gateway en het device in TiDB en leest metingen of alerts, met `limit` tussen 1 en 100 (standaard 50).
-
-## Databaseoperaties
-
-- Alle queries via de `pg`-driver met parameterized statements.
-- Metingen en alerts worden per rij geinsert. Er is nog geen expliciete transactie: bij een fout halverwege blijven eerdere rijen staan.
-- Deduplicatie is geimplementeerd in de Worker met een `SELECT` op `(request_id, sensor_id)` voorafgaand aan de insert.
-- **Schema-aandachtspunt:** het gedocumenteerde doelschema heeft `UNIQUE` op `measurements.request_id`, terwijl de Worker per sensor dedupliceert. Een request met meerdere sensoren botst daardoor met die constraint. Het schema en de Worker moeten op elkaar worden afgestemd, bijvoorbeeld `UNIQUE(request_id, sensor_id)`.
-- Connection pooling via Hyperdrive in productie. Lokaal wordt `localConnectionString` gebruikt.
-- Device- en sensorrijen moeten al in TiDB bestaan. Er is nog geen onboarding-endpoint dat ze aanmaakt.
-
-## Beveiliging
-
-- De Worker heeft als enige component databasetoegang.
-- Tokens worden gehasht opgeslagen en zijn niet uit de database te herstellen.
-- Wachtwoorden worden met scrypt gehasht. De verificatie gebeurt via `@better-auth/utils`; timing-safe vergelijking is nog niet apart geverifieerd.
-- Invoervalidatie is handmatig. Zod-schema's of een equivalent zijn nog niet geimplementeerd.
-- Rate limiting op `/api/sensor-data`, `/api/get-data`, `/auth/login/user`, `/auth/login/hub` en `/auth/register` ontbreekt.
-- Structured logging en metrics ontbreken; `console.log` en `console.error` worden gebruikt.
-- TLS is actief voor Cloudflare edge, Hyperdrive en TiDB. Pico W naar Worker gebruikt nog UDP zonder TLS.
-- CORS-beleid en security headers (HSTS, CSP) zijn nog niet ingesteld.
-- Het hubtoken is langlevend en er is nog geen rotatie- of intrekkingsflow.
-
-## Geverifieerde resultaten
-
-- `GET /health` controleert D1 en TiDB en retourneert HTTP 200 bij succes.
-- `POST /auth/register`, `POST /auth/login/user` en `POST /auth/login/hub` zijn geimplementeerd en gebruiken D1.
-- `POST /api/sensor-data` slaat metingen en alerts op in TiDB en werkt `last_seen_at` bij.
-- `POST /api/get-data` leest metingen en alerts voor de gateway van de gebruiker.
-- De TiDB-database rapporteert database `postgres` en PostgreSQL-compatibiliteit 17.0.
-- De D1-database bevat `Users`, `UserSessions` en `GatewayCredentials`.
-- De TiDB-database bevat `gateways`, `devices`, `sensors`, `measurements`, `alerts` en de legacy tabel `users`.
-
-## Openstaande punten
-
-- Device- en sensor-onboarding: endpoints om devices en sensors in TiDB aan te maken.
-- Device-scoped credentials voor de Pico W, zodat `/api/sensor-data` niet alleen van een hubtoken afhankelijk is.
-- HTTPS-client en tokenafhandeling op de Pico W.
-- Transacties voor measurement- en alert-inserts.
-- `request_id` en `UNIQUE`-constraint op elkaar afstemmen.
-- Rate limiting, Zod-validatie en structured logging toevoegen.
-- Token refresh, intrekking en rotatie implementeren.
-- D1 `GatewayCredentials.last_seen_at` bijwerken of verwijderen; die kolom wordt nu niet gebruikt.
-- Legacy `users` en `gateways.owner_user_id` uit TiDB verwijderen.
-- Scrypt benchmarken binnen de Workers CPU- en geheugenlimieten.
-- Meerdere gateways per gebruiker ondersteunen; `/api/get-data` pakt nu de eerste actieve gateway.
+- Device-scoped credentials voor de Pico W.
+- Een lokaal protocol van Pico W naar de DMZ; de firmware gebruikt nog UDP naar een testserver.
+- DMZ-authenticatie van de Pico W en een lokaal `/alarm`-endpoint.
+- Tkinter-koppeling met de API.
+- Hubbeheer: lijst, intrekken en roteren.
+- Verval en intrekking van hubtokens; refresh en intrekking van gebruikerssessies.
+- Idempotente alerts en Zod-validatie.
+- Structured logging, metrics en alerting.
+- CORS en security headers.
+- Least-privilege databasegebruiker.
+- Verwijderen van de legacy `users`-tabel en `gateways.owner_user_id` uit TiDB.

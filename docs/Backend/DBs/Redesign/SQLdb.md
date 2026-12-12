@@ -22,7 +22,7 @@ De oude TiDB- en Azure-schemas in `../TiDB/` en `../Azure/` zijn **verouderd** e
 | `measurements` | Historische meetwaarden | **Gedeployed** |
 | `alerts` | Beveiligingsgebeurtenissen | **Gedeployed** |
 
-De huidige TiDB-database bevat daarnaast nog een legacy `users`-tabel. Die hoort niet in het doelschema. Gebruikers, sessies en gateway-credentials staan in Cloudflare D1.
+De huidige TiDB-database bevat daarnaast nog een legacy `users`-tabel. Die hoort niet in het doelschema. Gebruikers, sessies en hubcredentials staan in Cloudflare D1.
 
 ---
 
@@ -52,10 +52,10 @@ CREATE TABLE gateways(
 
 **Notities:**
 
-- `hash` bevat de SHA-256-hash van het bearer token voor Worker naar gateway-authenticatie.
+- `hash` bevat de SHA-256-hash van het bearer token waarmee de Worker de hub authenticeert.
 - Eigendom en credentials staan in D1 (`GatewayCredentials`). `gateways.id` moet gelijk zijn aan `GatewayCredentials.gateway_id`.
 - De Worker valideert de koppeling tussen beide databases. Er is geen SQL foreign key tussen D1 en TiDB.
-- `last_seen_at` wordt door de Worker bijgewerkt zodra gateway-authenticatie is geimplementeerd.
+- `last_seen_at` wordt door de Worker bijgewerkt zodra er sensordata binnenkomt.
 - `is_active` maakt het mogelijk een gateway uit te schakelen zonder gegevens te verwijderen.
 
 ---
@@ -88,8 +88,10 @@ CREATE TABLE devices(
 
 - Vertegenwoordigt Pico W-sensorknopen.
 - `gateway_id` koppelt het device aan de gateway die het beheert.
-- `last_seen_at` wordt bijgewerkt zodra sensorinsertie is geimplementeerd.
+- Devices worden aangemaakt met `POST /api/provision-device`, met het hubtoken van de gateway.
+- `last_seen_at` wordt bijgewerkt zodra er sensordata van het device binnenkomt.
 - `is_active` maakt het mogelijk een device uit te schakelen zonder gegevens te verwijderen.
+- Er is geen unieke constraint op `(gateway_id, name)`. Twee devices met dezelfde naam onder dezelfde hub zijn toegestaan.
 
 ---
 
@@ -129,6 +131,8 @@ CREATE TABLE sensors(
 - `sensor_type` bepaalt de categorie van de sensor.
 - `name` maakt meerdere sensoren van hetzelfde type onderscheidbaar.
 - Een device kan meerdere sensoren hebben. Elke sensor hoort bij precies een device.
+- Sensors worden aangemaakt met `POST /api/provision-device` en later bijgewerkt met `POST /api/update-device`. De update gebruikt `ON CONFLICT (device_id, name)`.
+- `is_active = false` schakelt een sensor uit zonder hem te verwijderen.
 
 ---
 
@@ -138,11 +142,12 @@ CREATE TABLE sensors(
 CREATE TABLE measurements(
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     sensor_id UUID NOT NULL REFERENCES sensors(id),
-    request_id UUID NOT NULL UNIQUE,
+    request_id UUID NOT NULL,
     value DECIMAL(10,3) NOT NULL,
     unit VARCHAR(20) NOT NULL,
     measured_at TIMESTAMPTZ NOT NULL,
-    received_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uq_measurements_request_sensor UNIQUE(request_id, sensor_id)
 );
 ```
 
@@ -152,7 +157,7 @@ CREATE TABLE measurements(
 |-------|------|-------------|--------------|
 | `id` | UUID | PK, `DEFAULT gen_random_uuid()` | Unieke meting-identifier |
 | `sensor_id` | UUID | NOT NULL, FK naar `sensors(id)` | Sensor die de meting produceerde |
-| `request_id` | UUID | NOT NULL, UNIQUE | Door het device gegenereerde ID voor deduplicatie |
+| `request_id` | UUID | NOT NULL | Door het device gegenereerde ID voor deduplicatie |
 | `value` | DECIMAL(10,3) | NOT NULL | Meetwaarde |
 | `unit` | VARCHAR(20) | NOT NULL | Eenheid, redundant met sensor voor validatie |
 | `measured_at` | TIMESTAMPTZ | NOT NULL | Moment van meten volgens het device |
@@ -160,7 +165,7 @@ CREATE TABLE measurements(
 
 **Constraints:**
 
-- `request_id` UNIQUE voorkomt dubbele insertie bij retries.
+- `UNIQUE(request_id, sensor_id)` voorkomt dubbele insertie bij retries en staat meerdere sensoren binnen één request toe. Dit is de gedeployde constraint; de Worker controleert vóór de insert of de combinatie al bestaat en slaat duplicaten over.
 
 **Indexen:**
 
@@ -175,8 +180,8 @@ CREATE INDEX idx_measurements_received ON measurements(received_at DESC);
 - `unit` wordt per meting opgeslagen om te kunnen valideren tegen de sensordefinitie.
 - `measured_at` en `received_at` maken detectie van klokdrift mogelijk.
 - Partitioner op tijd is aanbevolen voor grotere volumes.
-- De Worker insert metingen inmiddels. Deduplicatie gebeurt in de Worker op `(request_id, sensor_id)`.
-- **Aandachtspunt:** `UNIQUE` op alleen `request_id` botst met een request dat meerdere sensoren bevat. De Worker insert per sensor met dezelfde `request_id`. Overweeg `UNIQUE(request_id, sensor_id)` in plaats van `UNIQUE(request_id)`.
+- De Worker insert metingen binnen een transactie en dedupliceert op `(request_id, sensor_id)`.
+- De oude constraint `UNIQUE(request_id)` is op 2026-12-04 vervangen door `UNIQUE(request_id, sensor_id)`, zodat één request meerdere sensoren kan bevatten.
 
 ---
 
@@ -191,6 +196,7 @@ CREATE TABLE alerts(
     description TEXT,
     severity VARCHAR(20) NOT NULL CHECK (severity IN ('info', 'warning', 'critical')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     is_resolved BOOLEAN NOT NULL DEFAULT false,
     resolved_at TIMESTAMPTZ
 );
@@ -207,6 +213,7 @@ CREATE TABLE alerts(
 | `description` | TEXT | | Leesbare beschrijving |
 | `severity` | VARCHAR(20) | NOT NULL, CHECK | `info`, `warning`, `critical` |
 | `created_at` | TIMESTAMPTZ | NOT NULL, `DEFAULT now()` | Moment waarop de alert is aangemaakt |
+| `received_at` | TIMESTAMPTZ | NOT NULL, `DEFAULT now()` | Moment waarop de alert is opgeslagen |
 | `is_resolved` | BOOLEAN | NOT NULL, `DEFAULT false` | Of de alert is opgelost |
 | `resolved_at` | TIMESTAMPTZ | NULL | Moment van oplossen (NULL betekent actief) |
 
@@ -224,7 +231,8 @@ CREATE INDEX idx_alerts_unresolved ON alerts(device_id) WHERE is_resolved = fals
 - `sensor_id` is nullable voor device-level alerts, bijvoorbeeld een offline device.
 - `device_id` is verplicht: elke alert hoort bij een device.
 - `alert_type` gebruikt snake_case voor programmatische verwerking.
-- Een gedeeltelijke unieke index kan dubbele actieve alerts van hetzelfde type per device voorkomen.
+- `received_at` registreert het moment waarop de alert is opgeslagen; de leesroute sorteert op `created_at`.
+- Alerts hebben geen deduplicatie: een retry van een alertrequest maakt nieuwe rijen.
 
 ---
 
@@ -236,9 +244,10 @@ Cloudflare D1 is de bron van waarheid voor identiteit en toegang:
 |----------|------|
 | `Users` | Gebruikersaccounts en wachtwoordhashes |
 | `UserSessions` | Sessietokens met vervaltijd en intrekking |
-| `GatewayCredentials` | Gatewaytokens en eigenaar (`owner_user_id`) |
+| `GatewayCredentials` | Hubtokens en eigenaar (`owner_user_id`) |
+| `ActivationCodes` | Eenmalige registratiecodes |
 
-TiDB bevat geen gebruikers, sessies of gateway-credentials in het doelschema. De koppeling tussen de databases verloopt via gedeelde UUID's:
+TiDB bevat geen gebruikers, sessies of hubcredentials in het doelschema. De koppeling tussen de databases verloopt via gedeelde UUID's:
 
 - `gateways.id` in TiDB is gelijk aan `GatewayCredentials.gateway_id` in D1.
 - `devices.gateway_id` verwijst naar `gateways.id` in TiDB.
@@ -262,7 +271,7 @@ TiDB bevat geen gebruikers, sessies of gateway-credentials in het doelschema. De
 
 ## Deployment
 
-Het doelschema is gedeployed naar TiDB Cloud via Hyperdrive. De huidige database bevat de vijf doeltabellen plus een legacy `users`-tabel.
+Het doelschema is gedeployed naar TiDB Cloud via Hyperdrive. De huidige database bevat de vijf doeltabellen plus een legacy `users`-tabel. De beveiligingsmigratie van 2026-12-04 heeft `UNIQUE(request_id, sensor_id)` op `measurements` gezet en `received_at` aan `alerts` toegevoegd. De migratiebestanden zijn daarna uit de `MITM-server`-repository verwijderd; `query.sql` in dit documentatierepository is bijgewerkt naar de gedeployde toestand.
 
 ```bash
 # Via Hyperdrive vanuit de Cloudflare Worker
@@ -282,5 +291,6 @@ CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
 - Aanwezig: `gateways`, `devices`, `sensors`, `measurements`, `alerts`, `users`.
 - Doel: `gateways`, `devices`, `sensors`, `measurements`, `alerts`.
+- `measurements` heeft `UNIQUE(request_id, sensor_id)`; `alerts` heeft `received_at`.
 - Openstaand: `users` en `gateways.owner_user_id` verwijderen nadat is gecontroleerd dat geen code ze meer gebruikt.
 - `api_keys` is niet als aparte TiDB-tabel opgenomen. Gateway-credentials staan in D1. Device-credentials zijn nog niet ontworpen.

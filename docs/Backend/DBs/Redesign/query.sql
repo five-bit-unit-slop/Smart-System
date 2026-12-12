@@ -1,7 +1,7 @@
 -- SmartSystemDB - PostgreSQL DDL (doelschema)
 -- Vereist: CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 --
--- Identiteit staat in Cloudflare D1 (Users, UserSessions, GatewayCredentials).
+-- Identiteit staat in Cloudflare D1 (Users, UserSessions, GatewayCredentials, ActivationCodes).
 -- Dit schema bevat alleen sensor- en apparaatgegevens.
 -- Gateway-UUIDs in TiDB moeten gelijk zijn aan GatewayCredentials.gateway_id in D1.
 -- De Worker valideert die koppeling; er is geen SQL foreign key tussen D1 en TiDB.
@@ -60,11 +60,12 @@ CREATE INDEX idx_sensors_active ON sensors(id) WHERE is_active = true;
 CREATE TABLE measurements(
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     sensor_id UUID NOT NULL REFERENCES sensors(id),
-    request_id UUID NOT NULL UNIQUE,
+    request_id UUID NOT NULL,
     value DECIMAL(10,3) NOT NULL,
     unit VARCHAR(20) NOT NULL,
     measured_at TIMESTAMPTZ NOT NULL,
-    received_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uq_measurements_request_sensor UNIQUE(request_id, sensor_id)
 );
 CREATE INDEX idx_measurements_sensor_measured ON measurements(sensor_id, measured_at DESC);
 CREATE INDEX idx_measurements_received ON measurements(received_at DESC);
@@ -80,6 +81,7 @@ CREATE TABLE alerts(
     description TEXT,
     severity VARCHAR(20) NOT NULL CHECK (severity IN ('info', 'warning', 'critical')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     is_resolved BOOLEAN NOT NULL DEFAULT false,
     resolved_at TIMESTAMPTZ
 );

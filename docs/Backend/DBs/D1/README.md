@@ -3,11 +3,15 @@
 ## Database: `smart-system-identity`
 
 **Binding:** `smart_system_identity` (geconfigureerd in `wrangler.jsonc`)
-**Status:** actief. Registratie, login, sessievalidatie en gateway-authenticatie gebruiken deze database.
+**Status:** actief. Registratie, login, sessievalidatie en hub-authenticatie gebruiken deze database.
 
-D1 is de bron van waarheid voor gebruikers, sessies en gateway-credentials. TiDB bevat in het doelschema geen gebruikers meer.
+D1 is de bron van waarheid voor gebruikers, sessies en hubcredentials. TiDB bevat in het doelschema geen gebruikers meer.
 
-Gebruikerssessies zijn een uur geldig. Tokens hebben het formaat `5bus_u_<64 hex>` (gebruiker) of `5bus_h_<64 hex>` (gateway) en worden alleen als SHA-256-hash opgeslagen. De ruwe token verlaat de Worker eenmalig bij login of gateway-registratie.
+- Gebruikerssessies: een uur geldig. Er is nog geen limiet op het aantal sessies per gebruiker.
+- Hubtokens: langlevend. De kolom `expires_at` bestaat, maar wordt bij uitgifte niet gevuld en bij validatie niet gecontroleerd.
+- Een gebruiker heeft maximaal 3 actieve hubs.
+- Tokens hebben het formaat `5bus_u_<64 hex>` (gebruiker) of `5bus_h_<64 hex>` (hub) en worden alleen als SHA-256-hash opgeslagen.
+- De ruwe token verlaat de Worker eenmalig bij login of hubregistratie.
 
 ### Tabellen
 
@@ -15,7 +19,8 @@ Gebruikerssessies zijn een uur geldig. Tokens hebben het formaat `5bus_u_<64 hex
 |-------|------|
 | `Users` | Gebruikersaccounts en wachtwoordhashes |
 | `UserSessions` | Sessietokens met vervaltijd en intrekking |
-| `GatewayCredentials` | Gatewaytokens en eigenaar (`owner_user_id`) |
+| `GatewayCredentials` | Hubtokens, eigenaar (`owner_user_id`), vervaltijd (nog niet gebruikt) en intrekking |
+| `ActivationCodes` | Eenmalige registratiecodes |
 
 ### `Users`
 
@@ -47,12 +52,27 @@ Gebruikerssessies zijn een uur geldig. Tokens hebben het formaat `5bus_u_<64 hex
 | `token_hash` | TEXT | NOT NULL, UNIQUE |
 | `created_at` | TEXT | NOT NULL, DEFAULT CURRENT_TIMESTAMP |
 | `last_seen_at` | TEXT | NULL |
+| `expires_at` | TEXT | NULL; nog niet gebruikt |
 | `is_active` | INTEGER | NOT NULL, DEFAULT 1, CHECK(0,1) |
+| `is_revoked` | INTEGER | NOT NULL, DEFAULT 0, CHECK(0,1) |
+
+### `ActivationCodes`
+
+| Kolom | Type | Constraints |
+|-------|------|-------------|
+| `ID` | TEXT | PRIMARY KEY |
+| `code` | TEXT | NOT NULL, UNIQUE, formaat `XXXX-XXXX-XXXX` |
+| `created_at` | TEXT | NOT NULL, DEFAULT CURRENT_TIMESTAMP |
+| `used_at` | TEXT | NULL; gevuld bij registratie |
+| `is_active` | INTEGER | NOT NULL, DEFAULT 1, CHECK(0,1) |
+
+Een code is geldig zolang `used_at IS NULL` en `is_active = 1`. Registratie zet `used_at` op de huidige UTC-tijd en `is_active = 0`, in dezelfde D1-batch als het aanmaken van de gebruiker.
 
 ### Bestanden
 
-- `0002_identity_schema.sql`: huidige identiteitsschema.
+- `0002_identity_schema.sql`: basis-identiteitsschema.
 - `0001_initial.sql`: verouderd, alleen ter referentie.
+- De beveiligingsmigraties (`ActivationCodes`, `UserSessions.is_revoked`, `GatewayCredentials.expires_at` en `is_revoked`) zijn op 2026-12-04 remote toegepast. De migratiebestanden zijn daarna uit de `MITM-server`-repository verwijderd.
 
 ---
 
@@ -80,20 +100,21 @@ D1 en TiDB zijn aparte databases. Er is geen SQL foreign key tussen beide.
 - `GatewayCredentials.gateway_id` in D1 moet gelijk zijn aan `gateways.id` in TiDB.
 - De Worker controleert de koppeling bij gateway-acties.
 - `GatewayCredentials.owner_user_id` bepaalt welke gebruiker de gateway bezit.
-- Gatewaytokens worden alleen als SHA-256-hash opgeslagen.
+- Hubtokens worden alleen als SHA-256-hash opgeslagen.
 - `GatewayCredentials.last_seen_at` wordt op dit moment niet bijgewerkt. De Worker werkt alleen `gateways.last_seen_at` in TiDB bij.
-- `/api/get-data` pakt de eerste actieve gateway van de gebruiker. Meerdere gateways per gebruiker worden nog niet ondersteund.
+- `/api/get-data` vereist een expliciete `gateway_id` en controleert in D1 dat de gateway bij de gebruiker hoort en actief is. Meerdere gateways per gebruiker worden ondersteund, tot de limiet van 3 actieve exemplaren.
+- `/api/provision-device` en `/api/update-device` gebruiken een hubtoken. De Worker leest `gateway_id` uit `GatewayCredentials` en maakt of wijzigt alleen devices en sensors onder die hub in TiDB.
 
 ---
 
 ## Migraties
 
 ```bash
-# Huidige identiteitsschema toepassen op de remote database
+# Basis-identiteitsschema toepassen (mist de latere beveiligingskolommen en ActivationCodes)
 wrangler d1 execute smart-system-identity --file=0002_identity_schema.sql --remote
 
 # Controleren welke tabellen aanwezig zijn
 wrangler d1 execute smart-system-identity --remote --command "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;"
 ```
 
-De remote database bevat op dit moment `Users`, `UserSessions`, `GatewayCredentials` en de interne tabel `_cf_KV`.
+De remote database bevat op dit moment `Users`, `UserSessions`, `GatewayCredentials`, `ActivationCodes` en de interne tabel `_cf_KV`. Het basisbestand `0002_identity_schema.sql` is niet bijgewerkt met de later toegepaste beveiligingskolommen en `ActivationCodes`; gebruik de remote database als bron van waarheid.

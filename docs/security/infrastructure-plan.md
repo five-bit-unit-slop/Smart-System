@@ -6,11 +6,11 @@
 
 ## 1. Architectuur en hosting
 
-De infrastructuur bestaat uit Pico W-devices (WiFi), een Cloudflare Worker (MITM API), TiDB Cloud voor sensordata, Cloudflare D1 voor identiteit, een optionele Raspberry Pi-fallbackgateway (DMZ) en een Tkinter-desktopapplicatie.
+De infrastructuur bestaat uit Pico W-devices (WiFi), een Cloudflare Worker (MITM API), TiDB Cloud voor sensordata, Cloudflare D1 voor identiteit, een Raspberry Pi-hub (DMZ) en een Tkinter-desktopapplicatie.
 
-### 1.1 Raspberry Pi - DMZ-fallbackgateway
+### 1.1 Raspberry Pi - DMZ-hub en fallbackgateway
 
-De Raspberry Pi is bedoeld als **lokale fallbackgateway** voor alarmverwerking en offline buffering. Sensordata van Pico W-devices gaat in de doelarchitectuur rechtstreeks naar de Cloudflare Worker via WiFi. De DMZ is niet de verplichte tussenlaag voor alle sensordata.
+De Raspberry Pi is bedoeld als **lokale hub en fallbackgateway** voor alarmverwerking en offline buffering. Sensordata van Pico W-devices gaat in de doelarchitectuur via de DMZ-hub naar de Cloudflare Worker. De DMZ bezit het hubtoken en beheert de devices en sensors die achter de hub hangen.
 
 **Doelverantwoordelijkheden:**
 
@@ -20,7 +20,7 @@ De Raspberry Pi is bedoeld als **lokale fallbackgateway** voor alarmverwerking e
 - **Healthcheck:** `/health` voor monitoring.
 - **Device discovery:** optioneel mDNS of Bonjour voor Pico W-onboarding.
 
-**Huidige status:** de Flask-applicatie heeft alleen `POST /sensor` en `GET /health`. Er is geen SQLite-buffer, geen forwarding, geen `/alarm` en geen authenticatie. De Raspberry Pi host niet de centrale backend of database.
+**Huidige status:** de Flask-applicatie heeft `POST /sensor` en `GET /health`. Er is een SQLite-wachtrij, forwarding naar de Worker met hubtoken, retry met backoff en optionele Bluetooth naar de Tkinter-app. Er is nog geen `/alarm`, geen lokale alarmhardware en geen authenticatie op `/sensor`. De Raspberry Pi host niet de centrale backend of database.
 
 De gatewaysoftware moet automatisch starten wanneer de Raspberry Pi opstart.
 
@@ -44,11 +44,11 @@ De onderdelen:
 - **Cloudflare Workers:** hosting van de MITM API, geschreven in JavaScript en TypeScript.
 - **Cloudflare Hyperdrive:** connection pooling naar TiDB Cloud.
 - **TiDB Cloud (PostgreSQL-compatibel, public preview):** centrale database voor gateways, devices, sensors, measurements en alerts.
-- **Cloudflare D1 (`smart-system-identity`):** gebruikers, sessies en gateway-credentials.
+- **Cloudflare D1 (`smart-system-identity`):** gebruikers, sessies, hubcredentials en activatiecodes.
 - **Tkinter:** desktopapplicatie die lokaal op een computer wordt uitgevoerd.
-- **Raspberry Pi (DMZ):** lokale fallbackgateway voor alarm en buffering.
+- **Raspberry Pi (DMZ):** lokale hub en fallbackgateway voor alarm en buffering.
 
-De Tkinter-applicatie, Pico W-devices en Raspberry Pi communiceren met de MITM API. Geen van deze componenten maakt rechtstreeks verbinding met TiDB Cloud of D1.
+De Tkinter-applicatie en de Raspberry Pi-hub communiceren met de MITM API. De Pico W-devices communiceren lokaal met de hub. Geen van deze componenten maakt rechtstreeks verbinding met TiDB Cloud of D1.
 
 De Tkinter-applicatie is een desktopapplicatie en wordt lokaal op een computer uitgevoerd. Deze hoeft niet via een websitehostingprovider gehost te worden.
 
@@ -70,7 +70,7 @@ De communicatie tussen componenten moet veilig verlopen.
 **Doel:**
 
 - HTTPS/TLS 1.2+ voor communicatie via externe netwerken (Cloudflare edge, Hyperdrive, TiDB).
-- Authenticatie voor API-verzoeken: opaque bearer-tokens met prefix `5bus_u_` (gebruiker) of `5bus_h_` (gateway). Er wordt geen JWT gebruikt.
+- Authenticatie voor API-verzoeken: opaque bearer-tokens met prefix `5bus_u_` (gebruiker) of `5bus_h_` (hub). Er wordt geen JWT gebruikt.
 - Veilige opslag van API-sleutels en databasegegevens.
 - Secrets opslaan in Cloudflare Workers environment variables of het dashboard.
 - Secrets nooit opnemen in Git-repositories.
@@ -82,12 +82,13 @@ De communicatie tussen componenten moet veilig verlopen.
 **Huidige status:**
 
 - Cloudflare edge, Hyperdrive en TiDB gebruiken TLS.
-- Pico W naar Worker gebruikt UDP zonder TLS.
-- DMZ naar Worker is nog niet geimplementeerd.
+- Pico W naar de DMZ is nog niet geimplementeerd; de firmware gebruikt UDP naar een lokale testserver.
+- DMZ naar Worker is geimplementeerd met een SQLite-wachtrij en het hubtoken.
 - Tkinter heeft nog geen API-koppeling.
-- `/api/sensor-data` valideert een hubtoken in D1 en slaat metingen of alerts op.
-- `/api/get-data` valideert een gebruikerstoken in D1 en leest metingen of alerts.
-- Rate limiting en volledige Zod-validatie ontbreken.
+- `/api/sensor-data` valideert een hubtoken in D1 en slaat metingen of alerts transactioneel op, met deduplicatie van metingen op `(request_id, sensor_id)`.
+- `/api/get-data` valideert een gebruikerstoken in D1, controleert eigenaarschap van de expliciete `gateway_id` en leest metingen of alerts.
+- `/api/provision-device` en `/api/update-device` gebruiken een hubtoken en beheren alleen devices en sensors onder de eigen hub.
+- Alle routes zijn rate-limited via `GLOBAL_LIMIT` (60 requests per 60 seconden per IP) en request bodies zijn begrensd op 64 KB. Volledige Zod-validatie ontbreekt nog.
 - De Pico-repository bevat echte WiFi-gegevens; die moeten worden verwijderd en geroteerd.
 
 ### 1.4 Monitoring en automatisch herstel
@@ -96,7 +97,7 @@ De Raspberry Pi en MITM API moeten controleerbaar en herstelbaar zijn.
 
 Aandachtspunten:
 
-- Healthcheck-endpoint `/health`. Dit controleert D1 en TiDB en retourneert HTTP 200 of 500.
+- Healthcheck-endpoint `/health`. Dit controleert D1 en TiDB en retourneert de status van beide.
 - Monitoring van de beschikbaarheid van de Raspberry Pi.
 - Serverlogs voor fouten en activiteiten (structured JSON naar Cloudflare Logs).
 - Automatische herstart van lokale gatewayservices via `systemd`.
@@ -115,7 +116,7 @@ Er zijn twee databases met gescheiden verantwoordelijkheden:
 | Database | Verantwoordelijkheid |
 |----------|----------------------|
 | **TiDB Cloud (PostgreSQL-compatibel, public preview)** | Gateways, devices, sensors, measurements en alerts |
-| **Cloudflare D1 (`smart-system-identity`)** | Users, sessies, gateway-credentials en eigenaarschap |
+| **Cloudflare D1 (`smart-system-identity`)** | Users, sessies, hubcredentials en eigenaarschap |
 
 TiDB Cloud biedt een MySQL-compatibele en PostgreSQL-compatibele wire protocol-interface. We gebruiken de PostgreSQL-modus met de `pg`-driver.
 
@@ -132,7 +133,7 @@ Redenen voor D1:
 
 - Identiteit en toegang horen niet bij de sensordata.
 - D1 is een beheerde SQLite-database met een Cloudflare-binding.
-- Gebruikers, sessies en gateway-credentials kunnen los van TiDB worden beheerd.
+- Gebruikers, sessies en hubcredentials kunnen los van TiDB worden beheerd.
 - D1 en TiDB zijn aparte databases. Cross-database-relaties worden door de Worker gevalideerd.
 
 ### 2.2 Databaseplatform
@@ -150,8 +151,8 @@ Redenen voor D1:
 
 - Database `smart-system-identity`.
 - Binding `smart_system_identity` in `wrangler.jsonc`.
-- Tabellen: `Users`, `UserSessions` en `GatewayCredentials`.
-- De D1-database wordt gebruikt voor registratie, login, sessievalidatie, gateway-credentials en gateway-authenticatie.
+- Tabellen: `Users`, `UserSessions`, `GatewayCredentials` en `ActivationCodes`.
+- De D1-database wordt gebruikt voor registratie, login, sessievalidatie, hubcredentials, activatiecodes en hub-authenticatie.
 - D1 is de bron van waarheid voor identiteit en gateway-eigendom.
 
 **Connection pooling: Cloudflare Hyperdrive**
@@ -175,7 +176,7 @@ Voorgestelde oplossing:
 - Voorkomen dat dezelfde meetgegevens meerdere keren in TiDB terechtkomen (unieke `request_id`-constraint in de database plus idempotente insert).
 - Lokale opslag regelmatig controleren en opruimen na succesvolle synchronisatie.
 
-De lokale SQLite-opslag is een tijdelijke buffer en vervangt TiDB Cloud niet. De buffer is nog niet geimplementeerd.
+De lokale SQLite-opslag is een tijdelijke buffer en vervangt TiDB Cloud niet. De buffer en forwarding zijn geimplementeerd; de Pico W-firmware stuurt nog niet naar de DMZ.
 
 ### 2.4 Databasebeveiliging en toegangsbeheer
 
@@ -193,7 +194,8 @@ Toegangsrechten moeten volgens het principe van minimale rechten worden ingerich
 Aanvullende aandachtspunten:
 
 - Alleen de Worker heeft databasetoegang. Pico W, DMZ en Tkinter hebben geen databasecredentials.
-- De databasegebruiker voor de Worker krijgt alleen `INSERT` en `SELECT` op de benodigde tabellen. Geen `DROP`, `ALTER` of `TRUNCATE`.
+- De databasegebruiker voor de Worker krijgt alleen `SELECT`, `INSERT` en `UPDATE` op de benodigde tabellen. Geen `DROP`, `ALTER` of `TRUNCATE`.
+- Device-provisioning gebeurt met het hubtoken via de Worker-API. De DMZ gebruikt het hubtoken voor het versturen van sensordata. De Worker beperkt dit tot de eigen `gateway_id`.
 - Verbindingen naar TiDB via Hyperdrive zijn TLS-versleuteld.
 - Toegang en wijzigingen waar relevant loggen.
 - TiDB Cloud-firewall: alleen Hyperdrive egress IP-ranges toestaan.
@@ -265,11 +267,11 @@ Deze maatregelen worden door het TiDB Cloud-platform geboden. Aanvullende maatre
 
 ### 3.6 Back-up van D1
 
-D1 bevat gebruikers, sessies en gateway-credentials en valt niet onder de TiDB-back-ups. Hiervoor is een aparte strategie nodig.
+D1 bevat gebruikers, sessies en hubcredentials en valt niet onder de TiDB-back-ups. Hiervoor is een aparte strategie nodig.
 
 - D1 Time Travel en exportmogelijkheden moeten worden gecontroleerd voor de gekozen tier.
 - Er is nog geen periodieke D1-export of hersteltest ingericht.
-- Verlies van D1 betekent dat gebruikers niet kunnen inloggen en gateway-credentials opnieuw moeten worden uitgegeven.
+- Verlies van D1 betekent dat gebruikers niet kunnen inloggen en hubcredentials opnieuw moeten worden uitgegeven.
 - D1-back-ups moeten dezelfde bewaartermijn en hersteldoelen krijgen als de TiDB-snapshots, of strenger.
 
 ### 3.7 Beperkingen en risico's
@@ -317,8 +319,8 @@ Bij storingen moet het systeem zo veel mogelijk zelfstandig kunnen herstellen.
 | Raspberry Pi valt uit | Herstelprocedure en eventueel een lokale noodvoorziening |
 | Gatewayservice crasht | Automatische herstart en logging van de crashreden |
 | MITM API (Worker) valt uit | Cloudflare Workers herstart automatisch. Fouten worden gelogd. |
-| Internetverbinding valt uit | Pico W buffert lokaal (indien geimplementeerd) of de DMZ gebruikt de SQLite-buffer |
-| TiDB Cloud valt uit | Worker retry met backoff, DMZ-buffer en lokaal alarm blijven actief |
+| Internetverbinding valt uit | De DMZ gebruikt de SQLite-buffer en probeert later opnieuw |
+| TiDB Cloud valt uit | Worker retry met backoff en de DMZ-buffer blijven actief; lokaal alarm is nog niet geimplementeerd |
 | D1 valt uit | Login en sessievalidatie werken niet. De Worker retourneert een expliciete fout. |
 | Database beschadigd | Herstel vanuit een TiDB-snapshot naar een nieuwe instantie |
 | Databasegegevens verloren | Snapshotrestore of een aanvullende export terugzetten |
@@ -339,7 +341,7 @@ Bij internet- of database-uitval:
 
 Wanneer de Raspberry Pi zelf uitvalt, kan software op diezelfde Raspberry Pi niet blijven functioneren. Kritieke alarmfunctionaliteit vereist daarom eventueel een onafhankelijke hardwarematige noodvoorziening, bijvoorbeeld een losse buzzer op batterij.
 
-Pico W-devices hebben geen lokale buffering in de huidige architectuur. Ze gaan direct naar de Worker. Een lokaal pad via de DMZ is een optionele fallback.
+Pico W-devices hebben geen eigen offline queue. Ze sturen lokaal naar de DMZ, die de SQLite-buffer gebruikt.
 
 ### 4.2 Hersteldoelen
 
@@ -366,7 +368,7 @@ De volgende onderdelen moeten nog definitief worden vastgesteld.
 
 ### 5.2 Datacommunicatie
 
-- Welk protocol gebruikt TI voor Pico W naar Worker?
+- Welk protocol gebruikt TI voor Pico W naar de DMZ?
   - HTTPS/REST (JSON) is de doelkeuze.
   - UDP is de huidige implementatie naar een testserver.
   - MQTT en BLE zijn onderzocht en staan als experiment in de repository.
@@ -394,7 +396,7 @@ Definitieve keuze:
 - TiDB Cloud Serverless (PostgreSQL-compatibel, public preview) voor sensordata.
   - Relationele database met PostgreSQL wire protocol.
   - Gebruik van de `pg`-driver via Hyperdrive.
-- Cloudflare D1 (`smart-system-identity`) voor gebruikers, sessies en gateway-credentials.
+- Cloudflare D1 (`smart-system-identity`) voor gebruikers, sessies, hubcredentials en activatiecodes.
   - SQLite-syntax.
   - Alleen toegankelijk via de Worker-binding.
 
@@ -404,13 +406,15 @@ Definitieve keuze:
 - Hosting van de MITM API.
 - JavaScript en TypeScript.
 - `pg`-driver en Hyperdrive-binding.
-- D1-binding voor registratie, login, sessies, gateway-credentials en gateway-authenticatie.
+- D1-binding voor registratie, login, sessies, hubcredentials, activatiecodes en hub-authenticatie.
+- Device- en sensor-provisioning via `/api/provision-device` en `/api/update-device`.
 - Verzorgt de communicatie tussen clients, TiDB Cloud en D1.
 
 **Lokale gateway:**
 
-- Raspberry Pi.
+- Raspberry Pi en hub voor de Pico W-devices.
 - Lokale fallbackgateway voor alarm en buffering.
+- Bezit het hubtoken voor provisioning en het versturen van sensordata.
 - Optioneel ontvangen van Pico W-data via een lokaal pad.
 - Communicatie met de MITM API voor synchronisatie.
 - `systemd`-service voor automatisch starten en herstarten.
@@ -437,7 +441,7 @@ Nog vast te stellen:
 
 - Uptime-monitoring van de Raspberry Pi, DMZ-gateway, MITM API (Worker), TiDB Cloud en D1.
 - Serverlogs voor fouten en activiteiten (Cloudflare Logs en Workers-metrics).
-- Healthcheck-endpoint `/health` met een echte databasecheck. Nu wordt alleen `{"status":"ok"}` geretourneerd.
+- Healthcheck-endpoint `/health` met een echte databasecheck. Het controleert D1 en TiDB en rapporteert de status van beide.
 - Meldingen bij storingen of langdurige downtime (Cloudflare-alerts of webhook).
 - Monitoring van beschikbare opslagruimte (Raspberry Pi, SQLite-quotum).
 - Monitoring van Hyperdrive-connection-poolgebruik.
@@ -447,10 +451,10 @@ Nog vast te stellen:
 
 Een veilige en betrouwbare hostingomgeving realiseren waarbij:
 
-- Pico W-devices sensordata rechtstreeks naar de Cloudflare Worker sturen via WiFi.
+- Pico W-devices sensordata via de DMZ-hub naar de Cloudflare Worker sturen.
 - De Worker via Hyperdrive met connection pooling naar TiDB Cloud schrijft.
-- De Worker via D1 gebruikers, sessies en gateway-credentials beheert.
-- De Raspberry Pi (DMZ) fungeert als fallbackgateway voor lokaal alarm en offline buffering.
+- De Worker via D1 gebruikers, sessies, hubcredentials en activatiecodes beheert.
+- De Raspberry Pi (DMZ) fungeert als hub en fallbackgateway voor lokaal alarm en offline buffering.
 - De Tkinter-applicatie via de Worker communiceert voor dashboard en controle.
 
 Het systeem moet:
