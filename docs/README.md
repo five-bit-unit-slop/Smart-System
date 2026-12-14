@@ -2,7 +2,7 @@
 
 Deze repository bevat alleen documentatie. De implementatie staat in de repositories `MITM-server`, `DMZ`, `PICO` en `TKinter-application`. `Azure-DB-Bridge` is legacy en hoort niet bij de actieve architectuur.
 
-**Status:** 2026-12-12.
+**Status:** 2026-12-14.
 
 ## Structuur
 
@@ -19,7 +19,7 @@ docs/
 |   |-- MITM/
 |   |   |-- MITM.md         # Architectuur, endpoints en onboarding
 |   |   `-- MITM-roadmap.md # Roadmap en openstaande punten
-|   `-- DMZ.md              # Raspberry Pi-hub en lokale fallback
+|   `-- DMZ.md              # BLE-onboarding en MQTT-bridge
 |-- Frontend/
 |   `-- Tkinter.md          # Desktopapplicatie
 |-- security/
@@ -48,9 +48,10 @@ docs/
 
 ## Kern
 
-- **Hub / gateway:** DMZ Raspberry Pi met een hubtoken (`5bus_h_`).
+- **Hub / gateway:** DMZ Raspberry Pi met een hubtoken (`5bus_h_`); `bridge.py` post de metingen.
 - **Device:** Pico W achter een hub; `device.id` is de naam.
 - **Sensor:** meetpunt op een device, bijvoorbeeld `light`.
+- **MQTT:** Pico W publiceert op `pico/output`; de DMZ leest mee en stuurt batches naar de Worker.
 - **MITM API:** Cloudflare Worker en de enige component met databasetoegang.
 - **D1:** gebruikers, sessies, hubcredentials en activatiecodes.
 - **TiDB:** gateways, devices, sensors, measurements en alerts.

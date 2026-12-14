@@ -1,71 +1,44 @@
 # Tkinter-desktopapplicatie
 
-> **Implementatie staat in een aparte repository:** `TKinter-application`. Dit document beschrijft de huidige applicatie en de bekende problemen.
->
-> **Laatst gecontroleerd:** 2026-11-30, commit `e6c6561`.
+**Implementatie:** `TKinter-application`.
+**Status:** 2026-12-14, gecontroleerd tegen de huidige `main`.
 
 ## Functies
 
-- Login met een gebruikersnaam en wachtwoord.
+- Lokale login met PBKDF2-HMAC-SHA256.
 - Dashboard met datum, tijd en een actief/inactief-toggle.
-- Simulatie van de deur, achterdeur, achterraam en garagedeur.
-- Simulatie van een alarm.
-- Gebeurtenissenlogboek in `logboek.json`, met een venster om het logboek te bekijken.
-- Azure ttk-thema. De applicatie kiest `light`; het donkere thema wordt meegeleverd.
+- Simulatie van deur, achterdeur, achterraam, garagedeur en alarm.
+- Gebeurtenissenlogboek in `logboek.json`.
+- Azure-thema; de app kiest `light`.
 
 ## Bestanden
 
 | Bestand | Doel |
-|---------|------|
-| `main.py` | Applicatie en GUI |
-| `azure.tcl` | Laadt het lichte en donkere Azure-thema |
-| `theme/light/`, `theme/dark/` | Thema-assets en tcl-bestanden |
-| `data.json` | Gehashte gebruikersnaam, gehasht wachtwoord en salt |
-| `pass_hash.py` | Hulpscript om PBKDF2-hashes te maken |
+|---|---|
+| `main.py` | GUI, lokale login en simulatie |
+| `mitm.py` | Client voor de Worker-API |
+| `onboarding.py` | Hub registreren, device provisionen en configs schrijven |
+| `data.json` | Hashes en salt voor de lokale login |
+| `pass_hash.py` | Hulpscript voor PBKDF2-hashes |
 | `logboek.json` | Opgeslagen gebeurtenissen |
-| `AZURE-LICENSE.txt` | Licentie van het Azure-thema |
+| `azure.tcl`, `theme/` | Azure-thema |
 
-## Inloggegevens
+## Login
 
-De applicatie slaat geen platte gebruikersnaam of wachtwoord op. `data.json` bevat:
+`data.json` bevat PBKDF2-HMAC-SHA256-hashes van de gebruikersnaam en het wachtwoord, met 600.000 iteraties en een 16-byte salt. De vergelijking gebruikt `hmac.compare_digest`.
 
-- `Users[0].name`: PBKDF2-hash van de gebruikersnaam.
-- `Users[0].pass`: PBKDF2-hash van het wachtwoord.
-- `Validation[0].salt`: 16-byte salt als hex.
+## MITM-modules
 
-De hashes worden berekend met PBKDF2-HMAC-SHA256, 600.000 iteraties en een 16-byte salt. De vergelijking gebruikt `hmac.compare_digest`.
+`mitm.py` kan inloggen, een hub registreren, data lezen en een device provisionen. Tokens blijven in het geheugen. De base-URL komt uit `MITM_BASE_URL`.
 
-`pass_hash.py` leest de salt uit `data.json` en print hashes voor invoer. Gebruik hetzelfde recept voor gebruikersnaam en wachtwoord.
+`onboarding.py` maakt een `dmz.env`, een Pico-config en een `onboarding.json`, en roept `POST /api/provision-device` aan.
 
-De README van de repository noemt nog `user` / `SuperP4ss!`. Die gegevens horen bij een eerdere versie en komen niet overeen met de huidige `data.json`.
+De GUI gebruikt deze modules nog niet; `main.py` werkt volledig lokaal. Let op: `onboarding.py` gaat nog uit van de oude DMZ met `/sensor` en `DMZ_DB`. Die Flask-routes en SQLite-queue bestaan niet meer.
 
-## Bekende problemen
+## Nog niet
 
-Op commit `e6c6561` start de applicatie niet:
-
-- `main.py` heeft een verkeerde indentatie in `open_achterdeur` en `onclick_alarm_activate` (regels 119, 136 en 137), waardoor Python een `IndentationError` geeft.
-- `datetime` wordt gebruikt in `log_gebeurtenis` en `update_datetime`, maar niet geimporteerd.
-- De knop `Bekijk gebeurtenissenlogboek` wordt aangemaakt binnen `toon_logboek()` en verschijnt daardoor nooit op het dashboard.
-- De login gebruikt hashes van gebruikersnaam en wachtwoord. Zonder de juiste invoer en bijbehorende salt is inloggen niet mogelijk.
-- Er zijn geen tests.
-
-## Koppeling met de backend
-
-De applicatie werkt volledig lokaal. Er is geen API-koppeling met de Cloudflare Worker:
-
-- Geen login via `/auth/login/user`.
-- Geen gatewayregistratie via `/auth/login/hub`.
-- Geen ophalen van metingen of alerts via `/api/get-data`.
-- Geen gebruik van de `5bus_u_`-tokens.
-
-De Worker ondersteunt deze routes inmiddels wel. De volgende stap is om de applicatie deze endpoints te laten gebruiken en de lokale `data.json`-login te vervangen of als offline fallback te gebruiken.
-
-## Openstaande punten
-
-- Syntax- en importfouten oplossen.
-- Logboekknop op de juiste plaats aanmaken.
-- README bijwerken met de actuele inloggegevens of het hashproces.
-- API-koppeling met de Worker voor login, status, metingen en alerts.
-- Alertweergave in het dashboard.
+- GUI koppelen aan `mitm.py` en `onboarding.py`.
+- Onboarding bijwerken voor de BLE/MQTT-route.
+- Alerts in het dashboard.
 - Multi-userondersteuning.
-- Configuratie via omgevingsvariabelen of een configbestand.
+- Tests.

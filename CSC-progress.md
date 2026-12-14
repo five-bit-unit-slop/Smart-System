@@ -3,7 +3,7 @@
 > **Legenda:** `[x] Doc` = documentatie af, `[x] Code` = code geimplementeerd, `[ ]` = nog niet begonnen.
 > De implementatie staat in de repositories `MITM-server`, `DMZ`, `PICO` en `TKinter-application`.
 
-**Laatste update:** 2026-12-12
+**Laatste update:** 2026-12-14
 
 ## MITM API (Cloudflare Worker)
 
@@ -45,31 +45,27 @@
 
 ## DMZ Gateway (Raspberry Pi)
 
-- [x] Code Flask-server met `POST /sensor` en `GET /health` op poort 5000.
-- [x] Code SQLite-buffer (`measurements_queue`).
-- [x] Code Forwarding naar de MITM API met hubtoken.
-- [x] Code Automatische synchronisatie met retry en backoff.
-- [x] Code `systemd`-serviceconfiguratie.
-- [x] Code Healthcheck met wachtrij- en forwardstatus.
-- [x] Code Optionele Bluetooth-koppeling naar de Tkinter-app.
-- [ ] Doc Ontwerp voor `POST /alarm` en lokale alarmhardware.
-- [ ] Code Lokale alarmhardware (buzzer, LED).
-- [ ] Code Authenticatie van Pico W op het lokale pad.
+- [x] Code BLE WiFi-onboarding met `nus-client` (`dmz.py`).
+- [x] Code MQTT-bridge naar de Worker (`bridge.py`).
+- [x] Code Broker discovery op UDP-poort 5005.
+- [x] Code `systemd`-units in `deploy/`.
+- [x] Code Oude Flask-routes, SQLite-queue en forwarding verwijderd.
+- [ ] Code Lokaal alarm (`/alarm`, buzzer, LED).
+- [ ] Code Brokerauthenticatie en TLS.
+- [ ] Code Meerdere Pico's tegelijk onboarden.
+- [ ] Code Persistente offline buffer.
 
 ## Pico W-firmware
 
-- [x] Code WiFi-verbinding.
-- [x] Code ADC-lezingen voor LDR en draaiknop.
-- [x] Code UDP-verzending naar een hardcoded IP en poort.
-- [x] Code MQTT-drivers en PIR-experiment.
-- [x] Code `aioble`-BLE-bibliotheek en host-side BLE-scan.
-- [ ] Code Lokaal protocol naar de DMZ; de DMZ verstuurt via HTTPS met het hubtoken.
-- [ ] Code Device-credential dat de Worker accepteert.
-- [ ] Code Device- en sensorregistratie: laat de DMZ ze aanmaken via `POST /api/provision-device`; de firmware moet de juiste `device.id` en sensornamen gebruiken.
-- [ ] Code `request_id` als UUID v4.
-- [ ] Code Offline queue en retry-logica.
-- [ ] Code BLE-firmware met service en characteristic.
-- [ ] Code WiFi-geheimen uit Git verwijderen en roteren.
+- [x] Code WiFi-onboarding via BLE (`drivers/ble_driver.py`).
+- [x] Code PIR en LDR publiceren via MQTT op `pico/output`.
+- [x] Code Broker discovery via UDP en `broker.json`.
+- [x] Code Opnieuw verbinden bij een MQTT-fout.
+- [ ] Code Device-credential dat de Worker of broker accepteert.
+- [ ] Code Device- en sensorregistratie afstemmen op `POST /api/provision-device`.
+- [ ] Code Meerdere Pico's met eigen device-naam en sensoren.
+- [ ] Code Lokale buffer als MQTT of WiFi wegvalt.
+- [ ] Code WiFi-geheimen uit de Git-history verwijderen en roteren.
 
 ## Tkinter-desktopapplicatie
 
@@ -78,25 +74,26 @@
 - [x] Code Dashboard met actief/inactief-toggle, datum en tijd.
 - [x] Code Simulatie van deur, achterdeur, achterraam, garagedeur en alarm.
 - [x] Code Gebeurtenissenlogboek in `logboek.json` met logboekvenster.
-- [ ] Code Syntaxfout in `main.py` oplossen (regels 119, 136 en 137).
-- [ ] Code Ontbrekende `datetime`-import oplossen.
-- [ ] Code Logboekknop op het dashboard plaatsen.
-- [ ] Code API-koppeling met de MITM-server voor login, status, sensordata en alerts.
+- [x] Code MITM-client (`mitm.py`).
+- [x] Code Onboardingmodule (`onboarding.py`).
+- [ ] Code GUI koppelen aan `mitm.py` en `onboarding.py`.
+- [ ] Code Onboarding bijwerken voor de BLE/MQTT-route.
 - [ ] Code Alertweergave in het dashboard.
 - [ ] Code Multi-userondersteuning.
-- [ ] Code Configuratie via omgevingsvariabelen of configbestand.
+- [ ] Code Tests.
 
 ## Beveiliging en infrastructuur
 
 - [x] Doc Dreigingsmodel bijgewerkt voor D1, TiDB, Hyperdrive en tokens.
 - [x] Doc Infrastructuurplan bijgewerkt voor D1, TiDB en Hyperdrive.
 - [x] Doc MITM-documentatie en roadmap herschreven.
+- [x] Doc DMZ, Pico-firmware en Tkinter bijgewerkt voor MQTT en BLE.
 - [x] Code Local connection string buiten Git en secrets in Worker-bindings.
 - [x] Code Tokens gehasht opslaan in D1 en TiDB.
 - [x] Code Rate limiting op alle routes.
 - [x] Code Gatewaylimiet van 3 actieve hubs per gebruiker.
 - [ ] Code TiDB-firewall beperken tot Hyperdrive-IP-ranges.
 - [ ] Code Monitoring en alerting voor uptime, logs, metrics en Hyperdrive.
-- [ ] Code Geheimen uit de Pico-repository verwijderen en roteren.
+- [ ] Code Geheimen uit de Pico-Git-history verwijderen en roteren.
 - [ ] Code Legacy-identiteit uit TiDB verwijderen.
 - [ ] Code Tokenrefresh en intrekking voor gebruikerssessies.

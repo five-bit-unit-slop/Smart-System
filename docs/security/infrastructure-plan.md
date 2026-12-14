@@ -2,7 +2,7 @@
 
 > Verantwoordelijke: CSC
 > Status: concept
-> Versie: 3.1
+> Versie: 3.2
 
 ## 1. Architectuur en hosting
 
@@ -20,7 +20,7 @@ De Raspberry Pi is bedoeld als **lokale hub en fallbackgateway** voor alarmverwe
 - **Healthcheck:** `/health` voor monitoring.
 - **Device discovery:** optioneel mDNS of Bonjour voor Pico W-onboarding.
 
-**Huidige status:** de Flask-applicatie heeft `POST /sensor` en `GET /health`. Er is een SQLite-wachtrij, forwarding naar de Worker met hubtoken, retry met backoff en optionele Bluetooth naar de Tkinter-app. Er is nog geen `/alarm`, geen lokale alarmhardware en geen authenticatie op `/sensor`. De Raspberry Pi host niet de centrale backend of database.
+**Huidige status:** de Pico W publiceert via MQTT op `pico/output`. `bridge.py` leest de broker, batched de metingen en post ze met het hubtoken naar de Worker. `dmz.py` doet alleen de WiFi-onboarding via BLE. Er is geen Flask-route, SQLite-queue of persistente buffer meer. Er is nog geen `/alarm` en geen lokale alarmhardware. De Raspberry Pi host niet de centrale backend of database.
 
 De gatewaysoftware moet automatisch starten wanneer de Raspberry Pi opstart.
 
@@ -46,7 +46,7 @@ De onderdelen:
 - **TiDB Cloud (PostgreSQL-compatibel, public preview):** centrale database voor gateways, devices, sensors, measurements en alerts.
 - **Cloudflare D1 (`smart-system-identity`):** gebruikers, sessies, hubcredentials en activatiecodes.
 - **Tkinter:** desktopapplicatie die lokaal op een computer wordt uitgevoerd.
-- **Raspberry Pi (DMZ):** lokale hub en fallbackgateway voor alarm en buffering.
+- **Raspberry Pi (DMZ):** hub met BLE-onboarding en de MQTT-bridge naar de Worker.
 
 De Tkinter-applicatie en de Raspberry Pi-hub communiceren met de MITM API. De Pico W-devices communiceren lokaal met de hub. Geen van deze componenten maakt rechtstreeks verbinding met TiDB Cloud of D1.
 
@@ -82,14 +82,14 @@ De communicatie tussen componenten moet veilig verlopen.
 **Huidige status:**
 
 - Cloudflare edge, Hyperdrive en TiDB gebruiken TLS.
-- Pico W naar de DMZ is nog niet geimplementeerd; de firmware gebruikt UDP naar een lokale testserver.
-- DMZ naar Worker is geimplementeerd met een SQLite-wachtrij en het hubtoken.
-- Tkinter heeft nog geen API-koppeling.
+- Pico W publiceert via MQTT op de lokale broker; die heeft nog geen auth of TLS.
+- `bridge.py` post met het hubtoken naar de Worker.
+- Tkinter heeft MITM- en onboardingmodules, maar de GUI gebruikt ze nog niet.
 - `/api/sensor-data` valideert een hubtoken in D1 en slaat metingen of alerts transactioneel op, met deduplicatie van metingen op `(request_id, sensor_id)`.
 - `/api/get-data` valideert een gebruikerstoken in D1, controleert eigenaarschap van de expliciete `gateway_id` en leest metingen of alerts.
 - `/api/provision-device` en `/api/update-device` gebruiken een hubtoken en beheren alleen devices en sensors onder de eigen hub.
 - Alle routes zijn rate-limited via `GLOBAL_LIMIT` (60 requests per 60 seconden per IP) en request bodies zijn begrensd op 64 KB. Volledige Zod-validatie ontbreekt nog.
-- De Pico-repository bevat echte WiFi-gegevens; die moeten worden verwijderd en geroteerd.
+- `PICO/config.py` staat in `.gitignore`; controleer oude commits op WiFi-gegevens.
 
 ### 1.4 Monitoring en automatisch herstel
 
@@ -176,7 +176,7 @@ Voorgestelde oplossing:
 - Voorkomen dat dezelfde meetgegevens meerdere keren in TiDB terechtkomen (unieke `request_id`-constraint in de database plus idempotente insert).
 - Lokale opslag regelmatig controleren en opruimen na succesvolle synchronisatie.
 
-De lokale SQLite-opslag is een tijdelijke buffer en vervangt TiDB Cloud niet. De buffer en forwarding zijn geimplementeerd; de Pico W-firmware stuurt nog niet naar de DMZ.
+De lokale SQLite-opslag is een tijdelijke buffer en vervangt TiDB Cloud niet. **Nog niet geimplementeerd:** `bridge.py` houdt de laatste waarden alleen in het geheugen. Bij een crash of langdurige storing gaan metingen verloren.
 
 ### 2.4 Databasebeveiliging en toegangsbeheer
 
@@ -195,7 +195,7 @@ Aanvullende aandachtspunten:
 
 - Alleen de Worker heeft databasetoegang. Pico W, DMZ en Tkinter hebben geen databasecredentials.
 - De databasegebruiker voor de Worker krijgt alleen `SELECT`, `INSERT` en `UPDATE` op de benodigde tabellen. Geen `DROP`, `ALTER` of `TRUNCATE`.
-- Device-provisioning gebeurt met het hubtoken via de Worker-API. De DMZ gebruikt het hubtoken voor het versturen van sensordata. De Worker beperkt dit tot de eigen `gateway_id`.
+- Device-provisioning gebeurt met het hubtoken via de Worker-API. `bridge.py` gebruikt het hubtoken voor het versturen van sensordata. De Worker beperkt dit tot de eigen `gateway_id`.
 - Verbindingen naar TiDB via Hyperdrive zijn TLS-versleuteld.
 - Toegang en wijzigingen waar relevant loggen.
 - TiDB Cloud-firewall: alleen Hyperdrive egress IP-ranges toestaan.
@@ -207,7 +207,7 @@ Bij uitval van TiDB Cloud moet het lokale systeem zo veel mogelijk blijven funct
 
 Maatregelen:
 
-- Meetgegevens tijdelijk opslaan op de Raspberry Pi (SQLite-buffer).
+- Meetgegevens tijdelijk opslaan op de Raspberry Pi (SQLite-buffer). **Nog niet geimplementeerd;** nu alleen in-memory in `bridge.py`.
 - Lokale alarmfunctionaliteit onafhankelijk van de cloud laten werken.
 - Worker: exponential backoff en retry naar Hyperdrive. De healthcheck rapporteert de databasestatus.
 - Gegevens synchroniseren zodra TiDB weer bereikbaar is.
@@ -319,8 +319,8 @@ Bij storingen moet het systeem zo veel mogelijk zelfstandig kunnen herstellen.
 | Raspberry Pi valt uit | Herstelprocedure en eventueel een lokale noodvoorziening |
 | Gatewayservice crasht | Automatische herstart en logging van de crashreden |
 | MITM API (Worker) valt uit | Cloudflare Workers herstart automatisch. Fouten worden gelogd. |
-| Internetverbinding valt uit | De DMZ gebruikt de SQLite-buffer en probeert later opnieuw |
-| TiDB Cloud valt uit | Worker retry met backoff en de DMZ-buffer blijven actief; lokaal alarm is nog niet geimplementeerd |
+| Internetverbinding valt uit | `bridge.py` probeert de batch opnieuw zolang het proces draait; er is nog geen persistente buffer |
+| TiDB Cloud valt uit | Worker retry met backoff; `bridge.py` houdt de laatste waarden in het geheugen. Lokaal alarm is nog niet geimplementeerd |
 | D1 valt uit | Login en sessievalidatie werken niet. De Worker retourneert een expliciete fout. |
 | Database beschadigd | Herstel vanuit een TiDB-snapshot naar een nieuwe instantie |
 | Databasegegevens verloren | Snapshotrestore of een aanvullende export terugzetten |
@@ -334,14 +334,14 @@ De Raspberry Pi (DMZ) moet niet volledig afhankelijk zijn van de cloud.
 
 Bij internet- of database-uitval:
 
-- Meetgegevens kunnen lokaal worden gebufferd in SQLite.
+- Meetgegevens kunnen lokaal worden gebufferd in SQLite. **Nog niet geimplementeerd.**
 - Lokale alarmverwerking blijft actief zolang de Raspberry Pi en de benodigde hardware werken.
 - De gateway blijft beschikbaar via het lokale netwerk.
 - Gegevens worden later naar TiDB gesynchroniseerd via de Worker.
 
 Wanneer de Raspberry Pi zelf uitvalt, kan software op diezelfde Raspberry Pi niet blijven functioneren. Kritieke alarmfunctionaliteit vereist daarom eventueel een onafhankelijke hardwarematige noodvoorziening, bijvoorbeeld een losse buzzer op batterij.
 
-Pico W-devices hebben geen eigen offline queue. Ze sturen lokaal naar de DMZ, die de SQLite-buffer gebruikt.
+Pico W-devices hebben geen eigen offline queue. Ze publiceren via MQTT; `bridge.py` houdt de laatste waarden in het geheugen.
 
 ### 4.2 Hersteldoelen
 
@@ -362,16 +362,16 @@ De volgende onderdelen moeten nog definitief worden vastgesteld.
 
 - Welk Raspberry Pi-model gebruiken we? (4, 5 of Zero 2 W, afhankelijk van poortbehoefte en stroom)
 - Welk besturingssysteem installeren we? (Raspberry Pi OS Lite 64-bit of Ubuntu Server)
-- Welke software draait permanent op de Raspberry Pi? (Flask, SQLite, `systemd`-services)
+- Welke software draait permanent op de Raspberry Pi? (`mosquitto`, `dmz.py`, `bridge.py`, `systemd`-services)
 - Wordt de Raspberry Pi uitsluitend lokaal toegankelijk of ook op afstand? (VPN-only voor remote)
 - Is een UPS nodig? (voor continuiteit van het alarm: ja)
 
 ### 5.2 Datacommunicatie
 
 - Welk protocol gebruikt TI voor Pico W naar de DMZ?
-  - HTTPS/REST (JSON) is de doelkeuze.
-  - UDP is de huidige implementatie naar een testserver.
-  - MQTT en BLE zijn onderzocht en staan als experiment in de repository.
+  - MQTT is de huidige implementatie: Pico W -> broker -> `bridge.py`.
+  - BLE is alleen voor de WiFi-onboarding.
+  - TLS en brokerauthenticatie op MQTT zijn nog open.
 - Welke gegevens levert TI aan? (sensortype, waarde, eenheid, tijdstip, request_id)
 - Hoe vaak worden meetgegevens verstuurd? (event-driven plus periodieke heartbeat)
 - Hoe worden dubbele of ongeldige gegevens herkend? (`request_id` UUID v4 plus server-side validatie; deduplicatie op `(request_id, sensor_id)` is in de Worker geimplementeerd)
@@ -386,7 +386,7 @@ Definitieve keuze:
 - Cloudflare Hyperdrive voor connection pooling. Binding geconfigureerd en getest.
 - TiDB Cloud (PostgreSQL-compatibel, public preview) voor sensordata. Connectiviteit geverifieerd.
 - Cloudflare D1 voor identiteit en toegang.
-- Raspberry Pi als lokale fallbackgateway voor alarm en buffering.
+- Raspberry Pi als hub met BLE-onboarding en MQTT-bridge.
 - Pico W als WiFi-sensorknoop (MicroPython).
 
 ### 5.4 Database en hosting
@@ -413,10 +413,10 @@ Definitieve keuze:
 **Lokale gateway:**
 
 - Raspberry Pi en hub voor de Pico W-devices.
-- Lokale fallbackgateway voor alarm en buffering.
+- BLE-onboarding en MQTT-bridge.
 - Bezit het hubtoken voor provisioning en het versturen van sensordata.
-- Optioneel ontvangen van Pico W-data via een lokaal pad.
-- Communicatie met de MITM API voor synchronisatie.
+- Leest Pico W-data via MQTT van de broker.
+- Communiceert met de MITM API via `/api/sensor-data`.
 - `systemd`-service voor automatisch starten en herstarten.
 
 Nog vast te stellen:
@@ -434,7 +434,7 @@ Nog vast te stellen:
 - Snapshotrestore testen naar een nieuwe instantie.
 - Eventueel aanvullende `pg_dump`-exports naar Cloudflare R2 bewaren.
 - D1 Time Travel of periodieke D1-exports onderzoeken en inrichten.
-- Raspberry Pi-configuratie en lokale SQLite-opslag afzonderlijk back-uppen.
+- Raspberry Pi-configuratie en een toekomstige lokale buffer afzonderlijk back-uppen.
 - Regelmatig hersteltests uitvoeren.
 
 ### 5.6 Monitoring

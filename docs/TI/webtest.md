@@ -42,6 +42,6 @@ JSON-header:
 }
 ```
 
-*Dit is een voorbeeld uit de eerste LAN-test. De huidige firmware (`PICO/main.py`) stuurt nog steeds via UDP naar `192.168.137.1:8080`, maar dat is de testserver in `PICO/testing/simple_server.py`, niet de DMZ en niet de Worker. De DMZ luistert op HTTP-poort 5000. De Worker verwacht een `Authorization`-header met een hubtoken en leest het `auth.token`-veld uit de payload niet.*
+*Dit is een voorbeeld uit de eerste LAN-test met UDP. De huidige firmware publiceert `{"pir": .., "ldr": ..}` via MQTT op `pico/output`; `bridge.py` maakt er de Worker-payload van.*
 
 Zie `docs/TI/pico-firmware.md` voor de actuele firmware en protocollen.

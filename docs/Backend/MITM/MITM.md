@@ -1,16 +1,16 @@
 # MITM-server
 
 **Implementatie:** `MITM-server` (Cloudflare Worker).
-**Status:** 2026-12-12, gecontroleerd tegen de huidige `main`.
+**Status:** 2026-12-14, gecontroleerd tegen de huidige `main`.
 
 De MITM-server is de API tussen de DMZ-hub, de Tkinter-app en de databases. De Worker is de enige component met databasetoegang.
 
 ## Architectuur
 
 ```text
-Pico W (device) --lokaal--> DMZ / Raspberry Pi (hub) --HTTPS + hubtoken--> Cloudflare Worker
-                                                                              |-- Hyperdrive --> TiDB Cloud
-                                                                              `-- D1 ---------> identiteit en tokens
+Pico W (device) --MQTT--> broker op DMZ --bridge.py + hubtoken--> Cloudflare Worker
+                                                                   |-- Hyperdrive --> TiDB Cloud
+                                                                   `-- D1 ---------> identiteit en tokens
 Tkinter --HTTPS + gebruikerstoken--> Cloudflare Worker
 ```
 
@@ -18,7 +18,7 @@ Tkinter --HTTPS + gebruikerstoken--> Cloudflare Worker
 - **TiDB** (via Hyperdrive): gateways, devices, sensors, measurements en alerts.
 - **KV** (`SETTINGS`): feature flags.
 
-De Pico W verstuurt in de huidige firmware nog UDP naar een lokale testserver. De DMZ heeft een SQLite-queue en forwarding naar de Worker, maar ontvangt nog geen data van de Pico W.
+De Pico W publiceert PIR en LDR via MQTT op `pico/output`. `bridge.py` leest de broker en post batches naar de Worker. De DMZ heeft geen Flask-routes of SQLite-queue meer.
 
 ## Begrippen
 
@@ -105,7 +105,7 @@ Geen body. De server maakt een `gateway_id` en een hubtoken (`5bus_h_...`) in D1
 }
 ```
 
-Antwoord: `device_id` en de sensor-id's per sensornaam. Device en sensors worden in één transactie aangemaakt. Een leeg `sensors`-object is toegestaan.
+Antwoord: `device_id` en de sensor-id's per sensornaam. Device en sensors worden in één transactie aangemaakt. De Worker genereert de UUID's; het `device.id` in de request is de naam. Een leeg `sensors`-object is toegestaan.
 
 Devicenamen zijn niet uniek per hub. Een tweede aanroep met dezelfde `device.id` maakt een tweede device. Sensornamen zijn wel uniek per device. Houd devicenamen in de praktijk toch uniek: `update-device` selecteert op naam en pakt bij dubbele namen de eerste match.
 
@@ -124,7 +124,7 @@ Devicenamen zijn niet uniek per hub. Een tweede aanroep met dezelfde `device.id`
 
 - `device.id` is de huidige naam en selecteert het device.
 - `device.name` en `device.is_active` zijn optioneel.
-- `sensors` is optioneel. Sensors worden bijgewerkt op `(device_id, name)`.
+- `sensors` is optioneel. Per sensor zoekt de Worker op `(device_id, name)` en werkt bij of maakt aan; er is geen `ON CONFLICT`-upsert.
 - `is_active: false` schakelt een sensor uit zonder hem te verwijderen.
 - Een onbekend device geeft 404.
 
@@ -224,15 +224,15 @@ D1 en TiDB hebben geen gedeelde transactie. Bij hubregistratie wordt de D1-rij v
 - Hubregistratie met maximaal 3 actieve hubs per gebruiker.
 - Device- en sensor-onboarding via de API.
 - Sensordata ontvangen en lezen, met validatie, transacties en deduplicatie van metingen.
+- MQTT-route: Pico W -> broker -> `bridge.py` -> Worker.
 - Feature flags, 64 KB bodylimiet en globale rate limiting.
 - Tokens en wachtwoorden gehasht.
 
 **Nog niet geimplementeerd**
 
 - Device-scoped credentials voor de Pico W.
-- Een lokaal protocol van Pico W naar de DMZ; de firmware gebruikt nog UDP naar een testserver.
-- DMZ-authenticatie van de Pico W en een lokaal `/alarm`-endpoint.
-- Tkinter-koppeling met de API.
+- Lokale alarmverwerking en offline buffering op de DMZ.
+- Tkinter GUI-koppeling met de API; de onboardingmodule gaat nog uit van de oude DMZ `/sensor`-route.
 - Hubbeheer: lijst, intrekken en roteren.
 - Verval en intrekking van hubtokens; refresh en intrekking van gebruikerssessies.
 - Idempotente alerts en Zod-validatie.

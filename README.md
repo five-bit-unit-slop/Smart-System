@@ -2,24 +2,24 @@
 
 Documentatie voor een slim beveiligingssysteem dat ongewenste toegang detecteert, een alarm activeert en gebeurtenissen vastlegt.
 
-**Status:** 2026-12-12, gecontroleerd tegen de huidige `main` van `MITM-server` en `DMZ`.
+**Status:** 2026-12-14, gecontroleerd tegen de huidige `main` van `MITM-server`, `DMZ`, `PICO` en `TKinter-application`.
 
 ## Architectuur
 
 ```text
-Pico W (device) --lokaal--> DMZ / Raspberry Pi (hub) --HTTPS + hubtoken--> Cloudflare Worker
-                                                                              |-- Hyperdrive --> TiDB Cloud
-                                                                              `-- D1 ---------> identiteit en tokens
+Pico W (device) --MQTT--> broker op DMZ --bridge.py + hubtoken--> Cloudflare Worker
+                                                                    |-- Hyperdrive --> TiDB Cloud
+                                                                    `-- D1 ---------> identiteit en tokens
 Tkinter --HTTPS + gebruikerstoken--> Cloudflare Worker
 ```
 
-De Worker is de enige component met databasetoegang. De Pico W verstuurt in de huidige firmware nog UDP naar een lokale testserver. De DMZ heeft een SQLite-queue en forwarding naar de Worker, maar ontvangt nog geen data van de Pico W.
+De Worker is de enige component met databasetoegang. De Pico W publiceert PIR en LDR via MQTT op `pico/output`. De DMZ doet alleen de WiFi-onboarding via Bluetooth; `bridge.py` leest de broker en post de metingen naar de Worker. Er is geen lokale queue meer.
 
 ## Begrippen
 
 | Begrip | Betekenis | Opslag |
 |---|---|---|
-| Hub / gateway | DMZ Raspberry Pi die devices beheert en het hubtoken bezit | `gateways` (TiDB), `GatewayCredentials` (D1) |
+| Hub / gateway | DMZ Raspberry Pi met het hubtoken; `bridge.py` verstuurt de data | `gateways` (TiDB), `GatewayCredentials` (D1) |
 | Device | Pico W achter een hub; `device.id` is de naam | `devices` (TiDB) |
 | Sensor | Meetpunt op een device, bijvoorbeeld `light` | `sensors` (TiDB) |
 
@@ -29,13 +29,13 @@ Een hub heeft devices, een device heeft sensors. Sensornamen zijn uniek per devi
 
 | Onderdeel | Technologie | Status |
 |---|---|---|
-| **Pico W** | MicroPython, WiFi, LDR, draaiknop | Prototype: UDP naar een lokaal test-IP. MQTT- en BLE-experimenten aanwezig. |
-| **DMZ** | Raspberry Pi, Flask | SQLite-queue, forwarding naar de Worker met hubtoken en optionele Bluetooth naar Tkinter. Nog geen Pico-authenticatie of lokaal alarm. |
+| **Pico W** | MicroPython, MQTT | PIR en LDR via MQTT. WiFi-onboarding via BLE, broker discovery via UDP. |
+| **DMZ** | Raspberry Pi, nus-client, `mosquitto_sub` | BLE-onboarding en MQTT-bridge naar de Worker. Geen Flask-routes of SQLite-queue meer. |
 | **MITM API** | Cloudflare Worker, Node.js HTTP-compat, `pg` | Gedeployed. Registratie, login, hubregistratie, device-provisioning, sensordata en reads geimplementeerd. |
 | **TiDB Cloud** | PostgreSQL-compatibel | Tabellen `gateways`, `devices`, `sensors`, `measurements`, `alerts`, plus een legacy `users`. |
 | **D1** | Cloudflare D1 (`smart-system-identity`) | `Users`, `UserSessions`, `GatewayCredentials`, `ActivationCodes`. |
 | **Hyperdrive** | Cloudflare Hyperdrive | Binding geconfigureerd en getest. |
-| **Tkinter** | Python, Tkinter | Login, dashboard, simulatie en logboek. Nog geen API-koppeling. |
+| **Tkinter** | Python, Tkinter | Login, dashboard, simulatie en logboek. MITM- en onboardingmodules aanwezig, nog niet in de GUI gekoppeld. |
 
 ## MITM API
 
@@ -63,7 +63,7 @@ Vier stappen, in deze volgorde:
 1. `POST /auth/register` met een geldige activatiecode maakt een gebruiker.
 2. `POST /auth/login/user` geeft een gebruikerstoken (`5bus_u_...`), een uur geldig.
 3. `POST /auth/login/hub` met dat token maakt een hub en geeft `gateway_id` plus een hubtoken (`5bus_h_...`). Maximaal 3 actieve hubs per gebruiker. Het hubtoken wordt eenmalig teruggegeven.
-4. `POST /api/provision-device` met het hubtoken maakt het device en alle sensors in één transactie.
+4. `POST /api/provision-device` met het hubtoken maakt het device en alle sensors in één transactie. De Worker genereert de UUID's; `device.id` is de naam.
 
 ```json
 {
@@ -75,11 +75,11 @@ Vier stappen, in deze volgorde:
 }
 ```
 
-Een sensor toevoegen of wijzigen kan later met `POST /api/update-device`. Sensoren worden bijgewerkt op `(device_id, name)`; `is_active: false` schakelt een sensor uit zonder hem te verwijderen.
+Een sensor toevoegen of wijzigen kan met `POST /api/update-device`. `device.id` is de huidige naam. Sensoren worden bijgewerkt op `(device_id, name)`; `is_active: false` schakelt een sensor uit zonder hem te verwijderen.
 
 ### Sensordata
 
-`POST /api/sensor-data` met een hubtoken slaat metingen en alerts transactioneel op. Metingen worden gededupliceerd op `(request_id, sensor_id)`. `POST /api/get-data` met een gebruikerstoken leest de nieuwste data van een device.
+`POST /api/sensor-data` met een hubtoken slaat metingen en alerts transactioneel op. Metingen worden gededupliceerd op `(request_id, sensor_id)`. `bridge.py` leest `pico/output` en post elke 5 seconden een batch metingen; bij een PIR-rising-edge ook een alert. `POST /api/get-data` met een gebruikerstoken leest de nieuwste data van een device.
 
 De volledige request- en responsevoorbeelden staan in [docs/Backend/MITM/MITM.md](docs/Backend/MITM/MITM.md).
 
@@ -101,16 +101,17 @@ De volledige request- en responsevoorbeelden staan in [docs/Backend/MITM/MITM.md
 - Hubregistratie met maximaal 3 actieve hubs per gebruiker.
 - Device- en sensor-onboarding via de API.
 - Sensordata ontvangen en lezen, met validatie, transacties en deduplicatie van metingen.
-- DMZ met SQLite-queue en forwarding naar de Worker met hubtoken.
+- MQTT-route: Pico W -> broker -> `bridge.py` -> Worker.
+- DMZ met BLE-onboarding en MQTT-bridge naar de Worker.
+- Tkinter met MITM- en onboardingmodules (nog niet in de GUI).
 - Feature flags, 64 KB bodylimiet en globale rate limiting.
 - Tokens en wachtwoorden gehasht.
 
 **Nog niet geimplementeerd**
 
 - Device-scoped credentials voor de Pico W.
-- Een lokaal protocol van Pico W naar de DMZ; de firmware gebruikt nog UDP naar een testserver.
-- DMZ-authenticatie van de Pico W en een lokaal `/alarm`-endpoint.
-- Tkinter-koppeling met de API.
+- Lokale alarmverwerking en offline buffering op de DMZ.
+- Tkinter GUI-koppeling met de API; de onboardingmodule gaat nog uit van de oude DMZ `/sensor`-route.
 - Hubbeheer: lijst, intrekken en roteren.
 - Verval en intrekking van hubtokens; refresh en intrekking van gebruikerssessies.
 - Idempotente alerts en Zod-validatie.
@@ -128,7 +129,7 @@ De volledige request- en responsevoorbeelden staan in [docs/Backend/MITM/MITM.md
 | `docs/Backend/DBs/Redesign/SQLdb.md` | TiDB-doelschema |
 | `docs/Backend/DBs/Redesign/query.sql` | DDL voor het doelschema |
 | `docs/Backend/DBs/D1/README.md` | D1-identiteitsschema |
-| `docs/Backend/DMZ.md` | DMZ-hub en lokale fallback |
+| `docs/Backend/DMZ.md` | BLE-onboarding en MQTT-bridge |
 | `docs/security/threat-model.md` | Dreigingsmodel |
 | `docs/security/infrastructure-plan.md` | Hosting, back-ups en herstel |
 | `docs/TI/pico-firmware.md` | Pico W-firmware en protocollen |
@@ -139,7 +140,7 @@ De volledige request- en responsevoorbeelden staan in [docs/Backend/MITM/MITM.md
 | Repository | Beschrijving |
 |---|---|
 | `MITM-server` | Cloudflare Worker met de MITM API |
-| `DMZ` | Flask-hub op de Raspberry Pi |
+| `DMZ` | BLE-onboarding en MQTT-bridge op de Raspberry Pi |
 | `PICO` | MicroPython-firmware voor de Pico W |
 | `TKinter-application` | Desktopapplicatie |
 | `Azure-DB-Bridge` | Legacy, niet actief |

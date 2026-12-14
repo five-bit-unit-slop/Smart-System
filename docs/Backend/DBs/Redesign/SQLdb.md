@@ -131,7 +131,7 @@ CREATE TABLE sensors(
 - `sensor_type` bepaalt de categorie van de sensor.
 - `name` maakt meerdere sensoren van hetzelfde type onderscheidbaar.
 - Een device kan meerdere sensoren hebben. Elke sensor hoort bij precies een device.
-- Sensors worden aangemaakt met `POST /api/provision-device` en later bijgewerkt met `POST /api/update-device`. De update gebruikt `ON CONFLICT (device_id, name)`.
+- Sensors worden aangemaakt met `POST /api/provision-device` en later bijgewerkt met `POST /api/update-device`. Per sensor zoekt de Worker op `(device_id, name)` en werkt bij of maakt aan.
 - `is_active = false` schakelt een sensor uit zonder hem te verwijderen.
 
 ---

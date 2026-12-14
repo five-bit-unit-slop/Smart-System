@@ -1,6 +1,6 @@
 # MITM - roadmap
 
-**Status:** 2026-12-12.
+**Status:** 2026-12-14.
 
 ## Klaar
 
@@ -11,7 +11,8 @@
 - Device- en sensor-onboarding via `POST /api/provision-device` en `POST /api/update-device`.
 - Sensordata ontvangen met validatie, transacties en deduplicatie van metingen.
 - Sensordata lezen per hub en device.
-- DMZ-client met SQLite-queue en forwarding naar de Worker.
+- MQTT-route met `bridge.py` op de DMZ en hubtoken.
+- Tkinter-modules voor MITM en onboarding.
 - Feature flags, 64 KB bodylimiet en globale rate limiting.
 - Wachtwoorden met scrypt en tokens met SHA-256 gehasht.
 
@@ -20,9 +21,9 @@
 **Onboarding en clients**
 
 - Device-scoped credentials voor de Pico W.
-- Lokaal protocol van de Pico W naar de DMZ; UDP vervangen.
-- DMZ-authenticatie van de Pico W en een lokaal `/alarm`-endpoint.
-- Tkinter-koppeling met de API.
+- Brokerauthenticatie en meerdere Pico's per hub.
+- Lokale alarmverwerking en een offline buffer op de DMZ.
+- Tkinter GUI koppelen aan `mitm.py`; onboarding bijwerken voor BLE/MQTT.
 
 **Hub- en sessiebeheer**
 
@@ -48,4 +49,4 @@
 **Observability**
 
 - Structured logging, metrics en alerting.
-- End-to-end test Pico W -> DMZ -> Worker -> TiDB.
+- End-to-end test Pico W -> broker -> `bridge.py` -> Worker -> TiDB.

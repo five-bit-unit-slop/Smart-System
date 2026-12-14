@@ -14,14 +14,15 @@
 | Onderdeel | Gebruik |
 |-----------|---------|
 | Raspberry Pi Pico W | MicroPython-firmware, WiFi |
-| UDP naar poort 8080 | Huidige transport van meetwaarden naar een testserver |
-| MQTT via `umqtt.simple` en `umqtt.robust` | Experiment voor de PIR-sensor |
-| `aioble` | BLE-bibliotheek, nog niet in de hoofd firmware gebruikt |
+| MQTT naar `pico/output` | Huidige transport van PIR en LDR naar de broker |
+| BLE (`nus-server`) | WiFi-onboarding door de DMZ |
+| UDP-poort 5005 | Broker discovery |
+| `aioble` | BLE-bibliotheek in `drivers/aioble/` |
 
 ## Protocollen
 
-- **UDP:** huidige hoofdroute in `PICO/main.py` en `drivers/wifi_driver.py`.
-- **MQTT:** gebruikt in `PICO/HC-SR501.py`, met TLS op poort 8883.
-- **BLE:** alleen de bibliotheek en een scan-test op de host; nog geen firmware-entrypoint.
+- **MQTT:** hoofdroute in `PICO/main.py` en `drivers/simple.py`.
+- **BLE:** alleen voor de WiFi-onboarding.
+- **UDP:** alleen voor discovery op poort 5005.
 
 Zie `docs/TI/pico-firmware.md` voor de volledige firmware en protocollen.

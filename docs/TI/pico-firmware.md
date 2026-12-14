@@ -1,82 +1,51 @@
-# Pico W-firmware en protocollen
+# Pico W-firmware
 
-> **Implementatie staat in een aparte repository:** `PICO`. Dit document beschrijft de huidige firmware, de ondersteunde protocollen en de openstaande punten.
->
-> **Laatst gecontroleerd:** 2026-11-30, commit `6dd4fa7`.
+**Implementatie:** `PICO`.
+**Status:** 2026-12-14, gecontroleerd tegen de huidige `main`.
 
 ## Bestanden
 
-| Bestand | Doel | Status |
-|---------|------|--------|
-| `main.py` | Hoofdprogramma: WiFi, LDR en draaiknop uitlezen, JSON via UDP versturen | Werkend in het lokale testnetwerk |
-| `drivers/wifi_driver.py` | WiFi-verbinding en UDP-client naar `192.168.137.1:8080` | Werkend |
-| `HC-SR501.py` | PIR-sensor uitlezen en de waarde via MQTT publiceren | Experimenteel |
-| `laser.py` | Laser aansturen en LDR-waarde printen | Experimenteel |
-| `drivers/simple.py` | Fork van `umqtt.simple` | Bibliotheek |
-| `drivers/robust.py` | Fork van `umqtt.robust` met reconnect-logica | Bibliotheek |
-| `drivers/aioble/` | MicroPython `aioble`-BLE-stack | Bibliotheek, nog niet gebruikt door `main.py` |
-| `config.py` | WiFi- en MQTT-instellingen | Bevat nu echte WiFi-gegevens |
-| `testing/simple_server.py` | UDP-testserver op poort 8080 voor de host | Werkend |
-| `testing/ble_testing.py` | BLE-scan op de host met `bleak`, zoekt naar `sensor one` | Experimenteel |
+| Bestand | Doel |
+|---|---|
+| `main.py` | PIR en LDR uitlezen en via MQTT publiceren |
+| `drivers/ble_driver.py` | WiFi-onboarding via BLE |
+| `drivers/wifi_driver.py` | WiFi verbinden en `wifi.json` bewaren |
+| `drivers/discovery.py` | Broker zoeken via UDP en `broker.json` bewaren |
+| `drivers/simple.py`, `robust.py` | MQTT-client |
+| `config.py` | MQTT-instellingen; optionele WiFi-fallback |
+| `HC-SR501.py`, `laser.py` | Losse experimenten |
+| `testing/` | Testservers en discovery-probe |
 
-## Protocollen
+## Route
 
-### UDP (huidige hoofdroute)
-
-`main.py` stuurt elke seconde een JSON-bericht naar `192.168.137.1:8080` en wacht maximaal drie seconden op een antwoord.
+1. **WiFi:** eerst `wifi.json`, dan de fallback in `config.py`, anders BLE-onboarding. Zonder WiFi adverteert de Pico als `PICO_setup_ble`.
+2. **Discovery:** de Pico broadcast `DMZ_DISCOVER_V1` op UDP-poort 5005. De DMZ antwoordt met IP en MQTT-poort; de Pico bewaart dat in `broker.json`. `config.mqtt_server` is de terugval.
+3. **MQTT:** de Pico publiceert op `pico/output`.
+4. **Meting:** elke 2 seconden, of direct bij een PIR-wijziging.
 
 ```json
-{
-    "version": "1.0",
-    "request_id": "123456",
-    "timestamp": "2026-11-30T12:00:00",
-    "device": { "id": "pico-001" },
-    "action": "sensor.measurement",
-    "payloads": {
-        "1": { "sensor": "light", "value": 1820, "unit": "raw" },
-        "2": { "sensor": "draaiknop", "value": 32768, "unit": "raw" }
-    },
-    "auth": { "token": "YOUR_REAL_DEVICE_TOKEN" }
-}
+{"pir": 1, "ldr": 41233}
 ```
 
-- `request_id` is `str(utime.ticks_ms())`, geen UUID v4.
-- `timestamp` komt uit `utime.localtime()` en heeft geen tijdzone.
-- Het `auth.token`-veld wordt door de Worker niet gelezen. De Worker verwacht een `Authorization`-header met een hubtoken.
-- De UDP-testserver antwoordt met `{"status":"received"}`.
+Dit is geen Worker-envelope. `bridge.py` maakt er een `sensor.measurement` van en voegt het hubtoken toe.
 
-### MQTT (experiment)
+Bij een MQTT-fout sluit de client, zoekt de Pico opnieuw de broker en probeert het na 5 seconden weer.
 
-`HC-SR501.py` publiceert de PIR-waarde elke tien seconden naar topic `pico/output`.
+## Onboarding
 
-- Poort 8883 met TLS, of 1883 zonder TLS.
-- Broker, gebruikersnaam en wachtwoord staan als placeholders in `config.py`.
-- De client gebruikt de geforkte `umqtt`-drivers.
-- Dit script is nog niet in `main.py` opgenomen en publiceert geen Worker-payload.
+`ble_driver.py` verwacht `wifi,<ssid>,<wachtwoord>` en antwoordt:
 
-### BLE (experiment)
+```text
+ok,bezig
+ok,wifi,<ip>
+err,wifi,geen verbinding
+```
 
-- De `aioble`-stack is als bibliotheek toegevoegd aan `drivers/aioble/`.
-- Er is nog geen firmware-entrypoint dat BLE gebruikt.
-- `testing/ble_testing.py` scant op de host met `bleak` naar een device met de naam `sensor one`.
+Na een geslaagde onboarding gaat de BLE-radio uit. `nus-server` moet eenmalig op de Pico staan; zie de README van `PICO`.
 
-## Configuratie en geheimen
+## Nog niet
 
-`PICO/main.py` en `PICO/config.py` bevatten nu echte WiFi-gegevens in Git. Dat is in strijd met de eis dat geheimen nooit in een repository staan. De MQTT-waarden in `config.py` zijn nog placeholders.
-
-Aanbevolen aanpak:
-
-- Zet `config.py` in `.gitignore` en voeg een `config.example.py` toe.
-- Gebruik per apparaat een eigen configuratie of provisioning-stap.
-- Roteer de nu gecommitte WiFi-gegevens.
-
-## Openstaande punten
-
-- Lokaal protocol naar de DMZ; de DMZ verstuurt via HTTPS met het hubtoken.
-- `request_id` als UUID v4.
-- Offline queue en retry-logica.
-- Device- en sensorregistratie: laat de DMZ devices en sensors aanmaken via `POST /api/provision-device`; de firmware moet de juiste `device.id` en sensornamen gebruiken.
-- Eén gekozen lokaal protocol: UDP, MQTT of BLE. Nu staan alle drie naast elkaar.
-- BLE-firmware met een eigen service en characteristic.
-- MQTT-berichten omzetten naar het Worker-payloadformaat.
-- Geheimen uit Git verwijderen en roteren.
+- Brokerauthenticatie en een device-credential.
+- Meerdere Pico's met eigen device-naam en sensoren.
+- Een lokale buffer als MQTT of WiFi wegvalt.
+- Geheimen buiten Git houden en roteren.
