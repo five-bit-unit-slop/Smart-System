@@ -13,7 +13,7 @@ Pico W (device) --MQTT--> broker op DMZ --bridge.py + hubtoken--> Cloudflare Wor
 Tkinter --HTTPS + gebruikerstoken--> Cloudflare Worker
 ```
 
-De Worker is de enige component met databasetoegang. De Pico W publiceert PIR en LDR via MQTT op `pico/output`. De DMZ doet alleen de WiFi-onboarding via Bluetooth; `bridge.py` leest de broker en post de metingen naar de Worker. Er is geen lokale queue meer.
+De Worker is de enige component met databasetoegang. Elke Pico W publiceert PIR en LDR via MQTT op `pico/<apparaat>/output`, waarbij `apparaat` = `pico-` + de unieke chip-id. De DMZ doet alleen de WiFi-onboarding via Bluetooth; `bridge.py` leest de broker en post de metingen naar de Worker. Er is geen lokale queue meer.
 
 ## Begrippen
 
@@ -79,7 +79,7 @@ Een sensor toevoegen of wijzigen kan met `POST /api/update-device`. `device.id` 
 
 ### Sensordata
 
-`POST /api/sensor-data` met een hubtoken slaat metingen en alerts transactioneel op. Metingen worden gededupliceerd op `(request_id, sensor_id)`. `bridge.py` leest `pico/output` en post elke 5 seconden een batch metingen; bij een PIR-rising-edge ook een alert. `POST /api/get-data` met een gebruikerstoken leest de nieuwste data van een device.
+`POST /api/sensor-data` met een hubtoken slaat metingen en alerts transactioneel op. Metingen worden gededupliceerd op `(request_id, sensor_id)`. `bridge.py` leest `pico/#` en post elke 5 seconden per pico een batch metingen; bij een PIR-rising-edge ook een alert. De `device.id` komt uit het topic (`pico/<apparaat>/output`); alleen apparaten uit `apparaten` in de DMZ-config worden geaccepteerd. `POST /api/get-data` met een gebruikerstoken leest de nieuwste data van een device.
 
 De volledige request- en responsevoorbeelden staan in [docs/Backend/MITM/MITM.md](docs/Backend/MITM/MITM.md).
 
