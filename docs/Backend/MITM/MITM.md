@@ -40,7 +40,8 @@ Een hub heeft devices, een device heeft sensors. Sensornamen zijn uniek per devi
 | `/auth/login/hub` | POST | gebruikerstoken | Maakt een hub en geeft een hubtoken |
 | `/auth` | ANY | geen | Geeft 404 met de auth-routes |
 | `/api/provision-device` | POST | hubtoken | Maakt een device met sensors |
-| `/api/update-device` | POST | hubtoken | Wijzigt een device en maakt of wijzigt sensors |
+| `/api/update-device` | POST | hubtoken of gebruikerstoken | Wijzigt een device en maakt of wijzigt sensors |
+| `/api/delete` | POST | gebruikerstoken | Verwijdert een sensor, device of hub |
 | `/api/sensor-data` | POST | hubtoken | Slaat metingen en alerts op |
 | `/api/get-data` | POST | gebruikerstoken | Leest metingen en alerts |
 | `/legacy/*` | ANY | geen | Geeft 404 |
@@ -111,7 +112,7 @@ Devicenamen zijn niet uniek per hub. Een tweede aanroep met dezelfde `device.id`
 
 ## Device en sensors wijzigen
 
-`POST /api/update-device` met hetzelfde hubtoken.
+`POST /api/update-device` met het hubtoken of een gebruikerstoken. Een gebruikerstoken moet `gateway_id` meesturen en mag alleen een eigen hub updaten.
 
 ```json
 {
@@ -129,6 +130,25 @@ Devicenamen zijn niet uniek per hub. Een tweede aanroep met dezelfde `device.id`
 - Een onbekend device geeft 404.
 
 Sensors kunnen niet worden hernoemd. Maak een nieuwe sensor aan en schakel de oude uit.
+
+## Verwijderen
+
+`POST /api/delete` met een gebruikerstoken.
+
+```json
+{
+    "gateway_id": "uuid",
+    "device_id": "uuid",
+    "sensor_id": "uuid"
+}
+```
+
+- `gateway_id` is verplicht en moet van de gebruiker zijn.
+- Alleen `gateway_id`: verwijdert de hele hub met devices, sensors, metingen en alerts, plus de D1-credentials.
+- `device_id` erbij: verwijdert het device met zijn sensors, metingen en alerts.
+- `device_id` en `sensor_id`: verwijdert alleen die sensor met metingen en alerts.
+- `device_id` en `sensor_id` zijn de UUID's uit `/api/inventory`, niet de namen.
+- Eerst gaan alerts en metingen weg, daarna sensors, devices en gateways, anders klagen de foreign keys.
 
 ## Sensordata
 
